@@ -1705,29 +1705,91 @@ static bool mp_plat_read_tv_is_ntsc(bool *out_is_ntsc)
     return true;
 }
 
+static bool mp_read_bk_u8(int bkid, bool non_mr_only, uint8_t *out_v)
+{
+    uint32_t tmp = 0u;
+    int rc = non_mr_only ? zvp_hal_bkup_read(bkid, &tmp)
+                         : zvp_hal_mwrap_bk_read(bkid, &tmp);
+    if (rc != 0) return false;
+    if (out_v) *out_v = (uint8_t)(tmp & 0xFFu);
+    return true;
+}
+
+static bool mp_plat_read_movie_info(zvp_mode_preset_movie_info_t *out_info)
+{
+    if (!out_info) return false;
+    memset(out_info, 0, sizeof(*out_info));
+    uint8_t sz = 0u;
+    if (!mp_read_bk_u8(0x01070CA0, false, &sz)) {
+        return false;
+    }
+    out_info->valid = true;
+    out_info->raw_sz = sz;
+    out_info->is_4k = (sz == 4u);
+    (void)mp_read_bk_u8(0x01070087, false, &out_info->raw_fmt);
+    (void)mp_read_bk_u8(0x01071452, true,  &out_info->raw_sp52);
+    if (out_info->is_4k) {
+        (void)mp_read_bk_u8(0x01071459, false, &out_info->raw_fps_pri);
+        (void)mp_read_bk_u8(0x01070CD9, false, &out_info->raw_fps_sec);
+        (void)mp_read_bk_u8(0x01071454, true,  &out_info->raw_rec_spec);
+    } else {
+        (void)mp_read_bk_u8(0x01071469, false, &out_info->raw_fps_pri);
+        (void)mp_read_bk_u8(0x01071468, false, &out_info->raw_fps_sec);
+        (void)mp_read_bk_u8(0x01071455, true,  &out_info->raw_rec_spec);
+    }
+#if ZVP_FEAT_HIRES
+    zvp_runtime_t *rt = zvp_runtime_get();
+    if (rt) {
+        out_info->hires_mode = (uint8_t)rt->hires.mode;
+        out_info->hires_active = (rt->hires.mode != ZVP_HIRES_MODE_OFF);
+    }
+#endif
+    return true;
+}
+
 static int mp_plat_apply_video_mode(bool to_slow, zvp_mode_preset_hq_t hq_preset, bool is_ntsc)
 {
     zvp_runtime_t *rt = zvp_runtime_get();
     if (!rt) return -EINVAL;
-#if ZVP_FEAT_HIRES
-    zvp_hires_mode_t want_hires = ZVP_HIRES_MODE_OFF;
-    if (!to_slow) {
-        want_hires = (hq_preset == ZVP_MODE_PRESET_HQ_1080_150M)
-                         ? ZVP_HIRES_MODE_49K_8B_150M
-                         : ZVP_HIRES_MODE_49K_4K_150M;
+    if (zvp_hal_is_movie_recording()) {
+        return -EBUSY;
     }
-    int hrc = zvp_hires_set_mode(&rt->hires, want_hires);
-    if (hrc != 0) {
-        zvp_logf("[mode_preset] hires_set_mode(%d) failed rc=%d", (int)want_hires, hrc);
-        return hrc;
+#if ZVP_FEAT_HIRES
+    /* Safety guard: NEVER apply a 4.9K RAM patch unless the camera is physically in 4K (sz==4). */
+    zvp_mode_preset_movie_info_t mi;
+    if (!to_slow) {
+        if (!mp_plat_read_movie_info(&mi) || !mi.is_4k) {
+            zvp_logf("[mode_preset] refuse 4.9K patch: camera not in 4K (valid=%d sz=%u)",
+                     mi.valid ? 1 : 0, (unsigned)mi.raw_sz);
+            return -ENOTSUP;
+        }
+        zvp_hires_mode_t want_hires = (hq_preset == ZVP_MODE_PRESET_HQ_1080_150M)
+                                          ? ZVP_HIRES_MODE_49K_8B_150M
+                                          : ZVP_HIRES_MODE_49K_4K_150M;
+        zvp_runtime_arm_hires_trial(zvp_monotonic_ms());
+        int hrc = zvp_hires_set_mode(&rt->hires, want_hires);
+        if (hrc != 0) {
+            zvp_runtime_clear_hires_trial("mode_preset_fail");
+            zvp_logf("[mode_preset] hires_set_mode(%d) failed rc=%d", (int)want_hires, hrc);
+            return hrc;
+        }
+        if (!is_ntsc) {
+            return -ENOTSUP;
+        }
+        return zvp_bridge_sync_movie_rec_preset(ZVP_MOVIE_SPEC_4K_30P);
+    }
+
+    /* Switching to SLOW: restore stock hires OFF cleanly (safe in both 4K and HD). */
+    if (rt->hires.mode != ZVP_HIRES_MODE_OFF) {
+        int hrc = zvp_hires_set_mode(&rt->hires, ZVP_HIRES_MODE_OFF);
+        if (hrc != 0) {
+            zvp_logf("[mode_preset] hires OFF failed rc=%d", hrc);
+            return hrc;
+        }
     }
     if (!is_ntsc) {
         /* PAL Backup table is not yet verified: keep camera Backup untouched. */
         return -ENOTSUP;
-    }
-    /* On NTSC: switch movie spec only for HQ 4K 30p (slow HD 60p table stays manual for now). */
-    if (!to_slow) {
-        return zvp_bridge_sync_movie_rec_preset(ZVP_MOVIE_SPEC_4K_30P);
     }
     return zvp_bridge_restore_movie_rec_snapshot();
 #else
@@ -1751,6 +1813,7 @@ static int mod_mode_preset_init(zvp_runtime_t *rt)
         .read_pp          = mp_plat_read_pp,
         .apply_pp         = mp_plat_apply_pp,
         .read_tv_is_ntsc  = mp_plat_read_tv_is_ntsc,
+        .read_movie_info  = mp_plat_read_movie_info,
         .apply_video_mode = mp_plat_apply_video_mode,
         .log_msg          = mp_plat_log,
     };
@@ -1775,7 +1838,8 @@ static bool mod_mode_preset_tick(zvp_runtime_t *rt, uint64_t now_ms,
     if (!rt || !rt->plugin_active || !rt->boot_evaluated || zvp_runtime_is_power_quiescing()) {
         return false;
     }
-    if (rt->wake_quiet_until_ms != 0u && now_ms < rt->wake_quiet_until_ms) {
+    /* Extra 1500ms grace after wake quiet window so mode_preset never contends with wake restore. */
+    if (rt->wake_quiet_until_ms != 0u && now_ms < (rt->wake_quiet_until_ms + 1500u)) {
         return false;
     }
     if (zvp_mode_preset_tick(&rt->mode_preset, now_ms)) {
@@ -1784,6 +1848,13 @@ static bool mod_mode_preset_tick(zvp_runtime_t *rt, uint64_t now_ms,
         return true;
     }
     return false;
+}
+
+static void mod_mode_preset_on_resume(zvp_runtime_t *rt, const char *reason)
+{
+    (void)reason;
+    if (!rt) return;
+    zvp_mode_preset_on_resume(&rt->mode_preset);
 }
 
 static int mod_mode_preset_reset_factory(zvp_runtime_t *rt)
@@ -1800,6 +1871,7 @@ static const zvp_module_t k_mod_mode_preset = {
     .name          = "mode_preset",
     .init          = mod_mode_preset_init,
     .tick          = mod_mode_preset_tick,
+    .on_resume     = mod_mode_preset_on_resume,
     .reset_factory = mod_mode_preset_reset_factory,
 };
 #endif /* ZVP_FEAT_MODE_PRESET */

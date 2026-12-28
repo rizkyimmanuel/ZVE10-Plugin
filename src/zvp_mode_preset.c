@@ -162,12 +162,26 @@ void zvp_mode_preset_cycle_hq_preset(zvp_mode_preset_ctx_t *ctx)
     refresh_pill_cache(ctx, ctx->last_poll_ms, NULL);
 }
 
+uint8_t zvp_mode_preset_decode_fps(bool is_4k, bool is_ntsc, uint8_t fps_sec)
+{
+    if (is_4k) {
+        if (fps_sec == 3u) return 24u;
+        if (fps_sec == 2u) return is_ntsc ? 30u : 25u;
+        return 0u;
+    }
+    /* HD: verified from movie_sync (3=24p, 2=30p/25p on NTSC/PAL).
+     * 50p/60p/100p/120p raw codes vary by region/table; return 0 until confirmed on camera. */
+    if (fps_sec == 3u) return 24u;
+    if (fps_sec == 2u) return is_ntsc ? 30u : 25u;
+    return 0u;
+}
+
 static void pp_label_str(int pp, char *buf, size_t cap)
 {
     if (pp < 0) {
         snprintf(buf, cap, "PP--");
     } else if (pp == 0) {
-        snprintf(buf, cap, "PP OFF");
+        snprintf(buf, cap, "OFF");
     } else {
         snprintf(buf, cap, "PP%d", pp);
     }
@@ -198,33 +212,62 @@ void zvp_mode_preset_format_pill(const zvp_mode_preset_ctx_t *ctx, uint64_t now_
     pp_label_str(ctx->current_pp, pp_str, sizeof(pp_str));
 
     if (ctx->stable_mode == ZVP_MODE_PRESET_CAM_MOVIE || ctx->observed_mode == ZVP_MODE_PRESET_CAM_MOVIE) {
-        bool ntsc = ctx->tv_known ? ctx->is_ntsc : false;
-        const char *fps = ctx->cfg.slow_active ? (ntsc ? "60p" : "50p")
-                                               : (ntsc ? "30p" : "25p");
-        const char *res = ctx->cfg.slow_active
-                              ? "SLOW"
-                              : ((ctx->cfg.hq_preset == (uint8_t)ZVP_MODE_PRESET_HQ_1080_150M)
-                                     ? "HQ 1080"
-                                     : "HQ 4K");
+        const char *tag = "";
+        const char *res = "MV";
+        char fps_buf[8] = "";
+        bool is_hq = false;
+        bool is_slow = false;
+
+        if (ctx->movie_info.valid) {
+            is_hq = ctx->movie_info.hires_active;
+            tag = is_hq ? "HQ " : "";
+            res = ctx->movie_info.is_4k ? "4K" : "HD";
+            if (ctx->movie_info.fps_num > 0u) {
+                snprintf(fps_buf, sizeof(fps_buf), " %up", (unsigned)ctx->movie_info.fps_num);
+                is_slow = (ctx->movie_info.fps_num >= 50u);
+            } else if (!is_hq) {
+                /* Unknown HD fps_sec (e.g. 50p/60p/100p/120p before raw mapping): show raw hint cleanly */
+                is_slow = (ctx->cfg.slow_active != 0u);
+            }
+        } else {
+            bool ntsc = ctx->tv_known ? ctx->is_ntsc : false;
+            res = ctx->cfg.slow_active ? "SLOW" : "HQ";
+            snprintf(fps_buf, sizeof(fps_buf), " %s",
+                     ctx->cfg.slow_active ? (ntsc ? "60p" : "50p")
+                                          : (ntsc ? "30p" : "25p"));
+            is_slow = (ctx->cfg.slow_active != 0u);
+            is_hq = !is_slow;
+        }
+
         if (ctx->is_recording) {
-            snprintf(out_text, cap, "REC %s %s · %s", res, fps, pp_str);
+            snprintf(out_text, cap, "REC %s%s%s | %s", tag, res, fps_buf, pp_str);
             if (out_tone) *out_tone = ZVP_MODE_PILL_TONE_REC;
         } else {
-            snprintf(out_text, cap, "%s %s · %s", res, fps, pp_str);
+            snprintf(out_text, cap, "%s%s%s | %s", tag, res, fps_buf, pp_str);
             if (out_tone) {
-                *out_tone = ctx->cfg.slow_active ? ZVP_MODE_PILL_TONE_SLOW
-                                                 : ZVP_MODE_PILL_TONE_HQ;
+                *out_tone = is_hq ? ZVP_MODE_PILL_TONE_HQ
+                                  : (is_slow ? ZVP_MODE_PILL_TONE_SLOW
+                                             : ZVP_MODE_PILL_TONE_PHOTO);
             }
         }
         return;
     }
 
-    snprintf(out_text, cap, "PHOTO · %s", pp_str);
+    snprintf(out_text, cap, "PHOTO | %s", pp_str);
     if (out_tone) {
         *out_tone = (ctx->current_pp > 0 && ctx->cfg.auto_pp_enabled)
                         ? ZVP_MODE_PILL_TONE_WARN
                         : ZVP_MODE_PILL_TONE_PHOTO;
     }
+}
+
+void zvp_mode_preset_on_resume(zvp_mode_preset_ctx_t *ctx)
+{
+    if (!ctx) return;
+    ctx->pp_switch_pending = false;
+    ctx->pp_retries = 0u;
+    ctx->last_poll_ms = 0u;
+    ctx->last_movie_poll_ms = 0u;
 }
 
 bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
@@ -292,6 +335,44 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
     }
 
     bool can_touch_pp = !ctx->is_recording && !ctx->in_camera_menu && !ctx->in_playback;
+
+    /* Read REAL movie resolution / fps / hires state when in Movie standby (throttled, zero writes). */
+    bool movie_poll_due = (ctx->last_movie_poll_ms == 0u ||
+                           now_ms < ctx->last_movie_poll_ms ||
+                           (now_ms - ctx->last_movie_poll_ms) >= ZVP_MODE_PRESET_MOVIE_POLL_MS ||
+                           !ctx->movie_info.valid);
+    if (can_touch_pp && movie_poll_due && ctx->ops.read_movie_info &&
+        ctx->observed_mode == ZVP_MODE_PRESET_CAM_MOVIE) {
+        ctx->last_movie_poll_ms = now_ms;
+        zvp_mode_preset_movie_info_t mi;
+        memset(&mi, 0, sizeof(mi));
+        if (ctx->ops.read_movie_info(&mi) && mi.valid) {
+            if (mi.fps_num == 0u) {
+                mi.fps_num = zvp_mode_preset_decode_fps(mi.is_4k,
+                                                        ctx->tv_known ? ctx->is_ntsc : false,
+                                                        mi.raw_fps_sec);
+            }
+            uint32_t sig = ((uint32_t)mi.is_4k << 28) |
+                           ((uint32_t)mi.hires_mode << 20) |
+                           ((uint32_t)mi.raw_sz << 16) |
+                           ((uint32_t)mi.raw_fps_sec << 8) |
+                           (uint32_t)mi.raw_rec_spec;
+            if (!ctx->movie_sig_logged || ctx->last_movie_sig != sig) {
+                ctx->movie_sig_logged = true;
+                ctx->last_movie_sig = sig;
+                ctx->movie_info = mi;
+                changed = true;
+                mp_logf(ctx,
+                        "[mode_preset] movie_bk %s hires=%u sz=%u fmt=%u sp52=%u pri=%u sec=%u spec=%u fps=%u",
+                        mi.is_4k ? "4K" : "HD", (unsigned)mi.hires_mode,
+                        (unsigned)mi.raw_sz, (unsigned)mi.raw_fmt, (unsigned)mi.raw_sp52,
+                        (unsigned)mi.raw_fps_pri, (unsigned)mi.raw_fps_sec,
+                        (unsigned)mi.raw_rec_spec, (unsigned)mi.fps_num);
+            } else {
+                ctx->movie_info = mi;
+            }
+        }
+    }
 
     /* Refresh actual PP only when standby so we never contend with recording/menus. */
     if (can_touch_pp && ctx->ops.read_pp) {
@@ -391,12 +472,16 @@ int zvp_mode_preset_toggle_hq_slow(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
                                        ctx->tv_known ? ctx->is_ntsc : false);
     }
     if (rc == -ENOTSUP) {
-        /* PAL safety guard: still update the user's HQ/SLOW hires state reminder,
-         * and prompt clearly to verify/set 25p or 50p on camera until PAL bytes are verified. */
-        ctx->cfg.slow_active = next_slow ? 1u : 0u;
-        zvp_mode_preset_finalize(&ctx->cfg);
-        set_notice(ctx, now_ms, next_slow ? "SLOW: set HD 50p" : "HQ: set 4K 25p", 2400u);
-        mp_logf(ctx, "[mode_preset] pill toggle PAL manual prompt slow=%d", next_slow ? 1 : 0);
+        /* Safe refusal: keep camera hires & Backup untouched and show concise notice. */
+        if (!to_slow && ctx->movie_info.valid && !ctx->movie_info.is_4k) {
+            set_notice(ctx, now_ms, "Set 4K mode first", 2200u);
+        } else {
+            ctx->cfg.slow_active = next_slow ? 1u : 0u;
+            zvp_mode_preset_finalize(&ctx->cfg);
+            set_notice(ctx, now_ms, next_slow ? "SLOW: set HD 50p" : "HQ: set 4K 25p", 2200u);
+        }
+        mp_logf(ctx, "[mode_preset] pill toggle refused (-ENOTSUP) slow=%d is_4k=%d",
+                next_slow ? 1 : 0, ctx->movie_info.is_4k ? 1 : 0);
         return rc;
     }
     if (rc != 0) {

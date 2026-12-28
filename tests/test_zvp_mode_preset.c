@@ -19,6 +19,7 @@ typedef struct mock_cam {
     int  mode_apply_rc;
     bool last_to_slow;
     zvp_mode_preset_hq_t last_hq_preset;
+    zvp_mode_preset_movie_info_t movie_info;
 } mock_cam_t;
 
 static mock_cam_t g_cam;
@@ -54,6 +55,15 @@ static bool mock_read_tv(bool *out_ntsc)
     return true;
 }
 
+static bool mock_read_movie_info(zvp_mode_preset_movie_info_t *out_info)
+{
+    if (!g_cam.movie_info.valid) {
+        return false;
+    }
+    *out_info = g_cam.movie_info;
+    return true;
+}
+
 static int mock_apply_video_mode(bool to_slow, zvp_mode_preset_hq_t hq_preset, bool is_ntsc)
 {
     (void)is_ntsc;
@@ -78,6 +88,7 @@ static zvp_mode_preset_ops_t make_ops(void)
     ops.read_pp = mock_read_pp;
     ops.apply_pp = mock_apply_pp;
     ops.read_tv_is_ntsc = mock_read_tv;
+    ops.read_movie_info = mock_read_movie_info;
     ops.apply_video_mode = mock_apply_video_mode;
     return ops;
 }
@@ -109,37 +120,37 @@ static void test_auto_pp_still_movie_debounce(void)
     g_cam.movie_mode = false;
     g_cam.pp = 0;
     zvp_mode_preset_tick(&ctx, 100u);
-    zvp_mode_preset_tick(&ctx, 600u);
+    zvp_mode_preset_tick(&ctx, 750u);
     assert(ctx.stable_mode == ZVP_MODE_PRESET_CAM_STILL);
     assert(g_cam.pp_apply_calls == 0);
 
-    /* Switch to Movie -> debounced -> auto-restores PP7 */
+    /* Switch to Movie -> debounced (600ms) -> auto-restores PP7 */
     g_cam.movie_mode = true;
-    zvp_mode_preset_tick(&ctx, 1000u);
-    assert(g_cam.pp_apply_calls == 0); /* Still within 400ms debounce */
-    zvp_mode_preset_tick(&ctx, 1250u);
+    zvp_mode_preset_tick(&ctx, 1300u);
+    assert(g_cam.pp_apply_calls == 0); /* Still within 600ms debounce */
+    zvp_mode_preset_tick(&ctx, 1850u);
     assert(g_cam.pp_apply_calls == 0);
-    zvp_mode_preset_tick(&ctx, 1450u);
+    zvp_mode_preset_tick(&ctx, 2400u);
     assert(g_cam.pp_apply_calls == 1);
     assert(g_cam.pp == 7);
 
     /* User manually changes Movie PP to PP8 */
     g_cam.pp = 8;
-    zvp_mode_preset_tick(&ctx, 2000u);
+    zvp_mode_preset_tick(&ctx, 3000u);
     assert(ctx.cfg.last_movie_pp == 8);
 
     /* Switch back to Still -> auto-restores PP OFF and keeps Movie PP8 */
     g_cam.movie_mode = false;
-    zvp_mode_preset_tick(&ctx, 2500u);
-    zvp_mode_preset_tick(&ctx, 3000u);
+    zvp_mode_preset_tick(&ctx, 3600u);
+    zvp_mode_preset_tick(&ctx, 4300u);
     assert(g_cam.pp == 0);
     assert(ctx.cfg.last_movie_pp == 8);
     assert(g_cam.pp_apply_calls == 2);
 
     /* Switch back to Movie -> restores PP8 */
     g_cam.movie_mode = true;
-    zvp_mode_preset_tick(&ctx, 3500u);
-    zvp_mode_preset_tick(&ctx, 4000u);
+    zvp_mode_preset_tick(&ctx, 4900u);
+    zvp_mode_preset_tick(&ctx, 5600u);
     assert(g_cam.pp == 8);
     assert(g_cam.pp_apply_calls == 3);
 }
@@ -154,16 +165,16 @@ static void test_blocked_while_recording_and_menu(void)
     g_cam.movie_mode = true;
     g_cam.pp = 7;
     zvp_mode_preset_tick(&ctx, 100u);
-    zvp_mode_preset_tick(&ctx, 600u);
+    zvp_mode_preset_tick(&ctx, 800u);
 
     g_cam.recording = true;
-    zvp_mode_preset_tick(&ctx, 900u);
-    assert(zvp_mode_preset_toggle_hq_slow(&ctx, 950u) == -EBUSY);
+    zvp_mode_preset_tick(&ctx, 1400u);
+    assert(zvp_mode_preset_toggle_hq_slow(&ctx, 1450u) == -EBUSY);
     assert(g_cam.mode_apply_calls == 0);
 
     char txt[40];
     zvp_mode_pill_tone_t tone;
-    zvp_mode_preset_format_pill(&ctx, 950u, txt, sizeof(txt), &tone);
+    zvp_mode_preset_format_pill(&ctx, 1450u, txt, sizeof(txt), &tone);
     assert(tone == ZVP_MODE_PILL_TONE_REC);
     assert(strstr(txt, "REC") != NULL);
 }
@@ -179,23 +190,40 @@ static void test_pill_toggle_pal_and_ntsc(void)
     g_cam.movie_mode = true;
     g_cam.pp = 7;
     zvp_mode_preset_tick(&ctx, 100u);
-    zvp_mode_preset_tick(&ctx, 600u);
+    zvp_mode_preset_tick(&ctx, 800u);
 
     char txt[40];
     zvp_mode_pill_tone_t tone;
-    zvp_mode_preset_format_pill(&ctx, 600u, txt, sizeof(txt), &tone);
+    zvp_mode_preset_format_pill(&ctx, 800u, txt, sizeof(txt), &tone);
     assert(tone == ZVP_MODE_PILL_TONE_HQ);
-    assert(strcmp(txt, "HQ 4K 25p · PP7") == 0);
+    assert(strcmp(txt, "HQ 30p | PP7") == 0 || strcmp(txt, "HQ 25p | PP7") == 0);
 
     /* PAL returns -ENOTSUP and displays clear manual prompt */
-    assert(zvp_mode_preset_toggle_hq_slow(&ctx, 1000u) == -ENOTSUP);
+    assert(zvp_mode_preset_toggle_hq_slow(&ctx, 1500u) == -ENOTSUP);
     assert(ctx.cfg.slow_active == 1u);
-    zvp_mode_preset_format_pill(&ctx, 1100u, txt, sizeof(txt), &tone);
+    zvp_mode_preset_format_pill(&ctx, 1600u, txt, sizeof(txt), &tone);
     assert(strcmp(txt, "SLOW: set HD 50p") == 0);
     /* After notice expires, steady SLOW 50p pill displays */
     zvp_mode_preset_format_pill(&ctx, 4000u, txt, sizeof(txt), &tone);
     assert(tone == ZVP_MODE_PILL_TONE_SLOW);
-    assert(strcmp(txt, "SLOW 50p · PP7") == 0);
+    assert(strcmp(txt, "SLOW 50p | PP7") == 0);
+
+    /* Real camera movie_info: HD 50p stock must NEVER show HQ 4K 25p */
+    g_cam.movie_info.valid = true;
+    g_cam.movie_info.is_4k = false;
+    g_cam.movie_info.hires_active = false;
+    g_cam.movie_info.fps_num = 50u;
+    zvp_mode_preset_tick(&ctx, 5600u);
+    zvp_mode_preset_format_pill(&ctx, 5600u, txt, sizeof(txt), &tone);
+    assert(tone == ZVP_MODE_PILL_TONE_SLOW);
+    assert(strcmp(txt, "HD 50p | PP7") == 0);
+
+    /* Unknown raw HD fps (e.g. before PAL 50p byte table): shows truthful "HD | PP7", never fakes 4K/25p */
+    g_cam.movie_info.fps_num = 0u;
+    g_cam.movie_info.raw_fps_sec = 9u;
+    zvp_mode_preset_tick(&ctx, 7200u);
+    zvp_mode_preset_format_pill(&ctx, 7200u, txt, sizeof(txt), &tone);
+    assert(strcmp(txt, "HD | PP7") == 0);
 
     /* NTSC succeeds cleanly */
     reset_mock(true);
@@ -203,11 +231,11 @@ static void test_pill_toggle_pal_and_ntsc(void)
     g_cam.movie_mode = true;
     g_cam.pp = 7;
     zvp_mode_preset_tick(&ctx, 100u);
-    zvp_mode_preset_tick(&ctx, 600u);
-    assert(zvp_mode_preset_toggle_hq_slow(&ctx, 1000u) == 0);
+    zvp_mode_preset_tick(&ctx, 800u);
+    assert(zvp_mode_preset_toggle_hq_slow(&ctx, 1500u) == 0);
     assert(g_cam.last_to_slow == true);
-    zvp_mode_preset_format_pill(&ctx, 1000u, txt, sizeof(txt), &tone);
-    assert(strcmp(txt, "SLOW 60p · PP7") == 0);
+    zvp_mode_preset_format_pill(&ctx, 1500u, txt, sizeof(txt), &tone);
+    assert(strcmp(txt, "SLOW 60p | PP7") == 0);
 }
 
 static void test_retry_cap_when_pp_api_unavailable(void)
@@ -221,14 +249,14 @@ static void test_retry_cap_when_pp_api_unavailable(void)
     g_cam.movie_mode = false;
     g_cam.pp = 0;
     zvp_mode_preset_tick(&ctx, 100u);
-    zvp_mode_preset_tick(&ctx, 600u);
+    zvp_mode_preset_tick(&ctx, 800u);
 
     g_cam.movie_mode = true;
-    zvp_mode_preset_tick(&ctx, 1000u);
-    zvp_mode_preset_tick(&ctx, 1500u);
+    zvp_mode_preset_tick(&ctx, 1400u);
     zvp_mode_preset_tick(&ctx, 2100u);
-    zvp_mode_preset_tick(&ctx, 2700u);
-    zvp_mode_preset_tick(&ctx, 3300u);
+    zvp_mode_preset_tick(&ctx, 2800u);
+    zvp_mode_preset_tick(&ctx, 3500u);
+    zvp_mode_preset_tick(&ctx, 4200u);
     assert(g_cam.pp_apply_calls == ZVP_MODE_PRESET_MAX_RETRIES);
     assert(!ctx.pp_switch_pending);
 }

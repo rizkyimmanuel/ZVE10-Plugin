@@ -73,18 +73,18 @@ void zvp_ui_overlay_mode_pill_build(zvp_ui_t *ui, lv_obj_t *scr)
     lv_obj_set_pos(s_mpill.pill_btn, ZVP_MODE_PILL_X, ZVP_MODE_PILL_Y);
     lv_obj_set_size(s_mpill.pill_btn, ZVP_MODE_PILL_W, ZVP_MODE_PILL_H);
     lv_obj_set_style_bg_color(s_mpill.pill_btn, ZVP_COLOR_M1_CANVAS, 0);
-    lv_obj_set_style_bg_opa(s_mpill.pill_btn, 204u, 0);
+    lv_obj_set_style_bg_opa(s_mpill.pill_btn, 180u, 0);
     lv_obj_set_style_border_color(s_mpill.pill_btn, ZVP_COLOR_M1_BORDER, 0);
     lv_obj_set_style_border_width(s_mpill.pill_btn, 1, 0);
-    lv_obj_set_style_radius(s_mpill.pill_btn, 6, 0);
+    lv_obj_set_style_radius(s_mpill.pill_btn, 4, 0);
     lv_obj_set_style_pad_all(s_mpill.pill_btn, 0, 0);
     lv_obj_set_style_shadow_width(s_mpill.pill_btn, 0, 0);
     lv_obj_clear_flag(s_mpill.pill_btn, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(s_mpill.pill_btn, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(s_mpill.pill_btn, on_mpill_clicked, LV_EVENT_CLICKED, NULL);
 
-    s_mpill.lbl_text = zvp_ui_make_label(s_mpill.pill_btn, "PHOTO · PP--",
-                                         &zvp_font_zh18, ZVP_COLOR_WHITE);
+    s_mpill.lbl_text = zvp_ui_make_label(s_mpill.pill_btn, "PHOTO | PP--",
+                                         &lv_font_montserrat_12, ZVP_COLOR_WHITE);
     lv_obj_center(s_mpill.lbl_text);
     lv_label_set_long_mode(s_mpill.lbl_text, LV_LABEL_LONG_CLIP);
 }

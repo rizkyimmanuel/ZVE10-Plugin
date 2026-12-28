@@ -34,17 +34,18 @@ extern "C" {
 #define ZVP_MODE_PRESET_PP_MIN           0
 #define ZVP_MODE_PRESET_PP_MAX           10
 
-#define ZVP_MODE_PRESET_DEBOUNCE_MS      400u
-#define ZVP_MODE_PRESET_RETRY_MS         500u
-#define ZVP_MODE_PRESET_POLL_MS          150u
+#define ZVP_MODE_PRESET_DEBOUNCE_MS      600u
+#define ZVP_MODE_PRESET_RETRY_MS         600u
+#define ZVP_MODE_PRESET_POLL_MS          500u
+#define ZVP_MODE_PRESET_MOVIE_POLL_MS    1500u
 #define ZVP_MODE_PRESET_MAX_RETRIES      3u
 
-/* Pill geometry (top-left, avoids temp badge x=364..628 and bottom bar y=428..479) */
+/* Pill geometry (compact top-left badge; avoids temp badge and bottom bar) */
 #define ZVP_MODE_PILL_X              12
-#define ZVP_MODE_PILL_Y              42
-#define ZVP_MODE_PILL_Y_BELOW_MINI   60
-#define ZVP_MODE_PILL_W              216
-#define ZVP_MODE_PILL_H              30
+#define ZVP_MODE_PILL_Y              40
+#define ZVP_MODE_PILL_Y_BELOW_MINI   58
+#define ZVP_MODE_PILL_W              138
+#define ZVP_MODE_PILL_H              22
 
 typedef enum zvp_mode_preset_hq {
     ZVP_MODE_PRESET_HQ_4K_150M   = 0, /* 4.9K -> 4K 8-bit 4:2:0 150M (playable in camera) */
@@ -79,6 +80,20 @@ typedef struct zvp_mode_preset_cfg {
     uint32_t crc32;
 } zvp_mode_preset_cfg_t;
 
+typedef struct zvp_mode_preset_movie_info {
+    bool    valid;
+    bool    is_4k;         /* true=4K (sz==4), false=HD/1080p (sz==0) */
+    bool    hires_active;  /* true when RAM hires oversampling/high-bitrate is ON */
+    uint8_t hires_mode;    /* zvp_hires_mode_t raw value */
+    uint8_t fps_num;       /* 0=unknown, else 24/25/30/50/60/100/120 */
+    uint8_t raw_sz;        /* 0x01070CA0 */
+    uint8_t raw_fmt;       /* 0x01070087 */
+    uint8_t raw_sp52;      /* 0x01071452 */
+    uint8_t raw_fps_pri;   /* 4K: 0x01071459, HD: 0x01071469 */
+    uint8_t raw_fps_sec;   /* 4K: 0x01070CD9, HD: 0x01071468 */
+    uint8_t raw_rec_spec;  /* 4K: 0x01071454, HD: 0x01071455 */
+} zvp_mode_preset_movie_info_t;
+
 typedef struct zvp_mode_preset_ops {
     bool (*read_shoot_flags)(bool *out_movie_mode, bool *out_recording,
                              bool *out_menu_open, bool *out_playback);
@@ -86,6 +101,8 @@ typedef struct zvp_mode_preset_ops {
     bool (*apply_pp)(int pp);
     /* Optional: returns true and fills *out_is_ntsc (true=NTSC 30/60p, false=PAL 25/50p). */
     bool (*read_tv_is_ntsc)(bool *out_is_ntsc);
+    /* Optional: reads REAL camera movie resolution/fps/hires state (zero writes). */
+    bool (*read_movie_info)(zvp_mode_preset_movie_info_t *out_info);
     /* Optional: switches hires mode (0=OFF/stock, >0=HQ preset) and movie spec.
      * Return codes: 0=ok, -ENOTSUP=PAL Backup table not verified yet, <0=error. */
     int  (*apply_video_mode)(bool to_slow, zvp_mode_preset_hq_t hq_preset, bool is_ntsc);
@@ -115,6 +132,11 @@ typedef struct zvp_mode_preset_ctx {
     bool                    in_camera_menu;
     bool                    in_playback;
 
+    zvp_mode_preset_movie_info_t movie_info;
+    uint64_t                last_movie_poll_ms;
+    uint32_t                last_movie_sig;
+    bool                    movie_sig_logged;
+
     char                    notice_text[40];
     uint64_t                notice_until_ms;
 
@@ -133,6 +155,12 @@ void zvp_mode_preset_load_cfg(zvp_mode_preset_ctx_t *ctx, const zvp_mode_preset_
 void zvp_mode_preset_set_auto_pp(zvp_mode_preset_ctx_t *ctx, bool enable);
 void zvp_mode_preset_set_pill_enabled(zvp_mode_preset_ctx_t *ctx, bool enable);
 void zvp_mode_preset_cycle_hq_preset(zvp_mode_preset_ctx_t *ctx);
+
+/* Decodes known Sony ZV-E10 fps_sec bytes safely (returns 0 if unverified). */
+uint8_t zvp_mode_preset_decode_fps(bool is_4k, bool is_ntsc, uint8_t fps_sec);
+
+/* Clears any pending PP write across sleep/wake so resume never races camera UI. */
+void zvp_mode_preset_on_resume(zvp_mode_preset_ctx_t *ctx);
 
 /* Periodic UI-thread tick. Returns true when pill visual state changed. */
 bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms);
