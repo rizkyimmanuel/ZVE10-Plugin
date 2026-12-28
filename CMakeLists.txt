@@ -50,6 +50,7 @@ option(ZVP_FEAT_FILE_SHARE "启用无线文件共享模块 (HTTP 扫码相册 / 
 option(ZVP_FEAT_VIDEO_META "启用录像元数据 Sidecar JSON 输出 (依赖 ZVP_FEAT_ZOOM_LEVER)" ON)
 option(ZVP_FEAT_FILTER_LOG "启用拍照滤镜记录模块 (记录 DSC 文件名与滤镜映射)" ON)
 option(ZVP_FEAT_REC_LOCK "启用录像自动锁定 AWB/AE 与手动 AWB 锁定模块" ON)
+option(ZVP_FEAT_MODE_PRESET "Enable Auto PP per mode + HQ/SLOW quick pill" ON)
 option(ZVP_FEAT_CRAW "启用 2K/HD 30P 硬件 cRAW 与 USB 外录模块" OFF)
 option(ZVP_FEAT_WIFI_SHELL "启用 Wi-Fi Debug Shell 无线调试服务 (TCP 9023)" OFF)
 
@@ -87,6 +88,7 @@ set(ZVP_ALL_FEATURES
     VIDEO_META
     FILTER_LOG
     REC_LOCK
+    MODE_PRESET
     CRAW
     WIFI_SHELL
 )
@@ -257,6 +259,9 @@ if(ZVP_EFF_FEAT_WIFI5G)
 endif()
 if(ZVP_EFF_FEAT_FILE_SHARE)
     list(APPEND ZVP_LOGIC_SOURCES src/zvp_share.c)
+endif()
+if(ZVP_EFF_FEAT_MODE_PRESET)
+    list(APPEND ZVP_LOGIC_SOURCES src/zvp_mode_preset.c)
 endif()
 if(ZVP_EFF_FEAT_SOUND)
     list(APPEND ZVP_LOGIC_SOURCES src/zvp_sound.c)
@@ -455,6 +460,9 @@ if(NOT ZVP_BUILD_HOST_TESTS)
     if(ZVP_EFF_FEAT_SOUND)
         list(APPEND ZVP_UI_FEATURE_SOURCES src/ui/overlay_mini_shutter.c)
     endif()
+    if(ZVP_EFF_FEAT_MODE_PRESET)
+        list(APPEND ZVP_UI_FEATURE_SOURCES src/ui/overlay_mode_pill.c)
+    endif()
     if(ZVP_EFF_FEAT_PB_FOCUS)
         list(APPEND ZVP_UI_FEATURE_SOURCES src/ui/overlay_pb_focus.c)
     endif()
@@ -631,6 +639,18 @@ if(ZVP_BUILD_HOST_TESTS)
                         "$<TARGET_FILE:zvp_mode_dial_demo>")
             set_tests_properties(zvp_mode_dial_http_smoke PROPERTIES TIMEOUT 20)
         endif()
+    endif()
+
+    if(ZVP_EFF_FEAT_MODE_PRESET)
+        add_executable(test_zvp_mode_preset
+            tests/test_zvp_mode_preset.c
+            src/zvp_mode_preset.c
+            src/zvp_input_hook.c
+        )
+        target_include_directories(test_zvp_mode_preset PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_compile_definitions(test_zvp_mode_preset PRIVATE ZVP_HOST_TEST=1 ${ZVP_FEAT_DEFS})
+        target_compile_options(test_zvp_mode_preset PRIVATE -Wall -Wextra -Werror)
+        add_test(NAME zvp_mode_preset_tests COMMAND test_zvp_mode_preset)
     endif()
 
     add_executable(test_zvp_logic

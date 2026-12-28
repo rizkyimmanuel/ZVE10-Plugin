@@ -14,9 +14,12 @@
 #if ZVP_FEAT_REC_LOCK
 #include "zvp_rec_lock.h"
 #endif
-#if ZVP_FEAT_WIFI_SHELL || ZVP_FEAT_CRAW
+#if ZVP_FEAT_WIFI_SHELL || ZVP_FEAT_CRAW || ZVP_FEAT_MODE_PRESET
 #include "../src/hal/zvp_hal.h"
 #include <stdio.h>
+#endif
+#if ZVP_FEAT_MODE_PRESET
+#include <errno.h>
 #endif
 
 /* ============================================================================
@@ -1646,6 +1649,161 @@ static const zvp_module_t k_mod_wifi_shell = {
 };
 #endif /* ZVP_FEAT_WIFI_SHELL */
 
+#if ZVP_FEAT_MODE_PRESET
+static bool mp_plat_read_shoot_flags(bool *out_movie, bool *out_rec,
+                                      bool *out_menu, bool *out_pb)
+{
+#if ZVP_FEAT_ZOOM_LEVER
+    zvp_shoot_state_t ss;
+    zvp_bridge_read_shoot_state(&ss);
+    if (!ss.valid) {
+        return false;
+    }
+    if (out_movie) *out_movie = ss.movie_mode;
+    if (out_rec)   *out_rec   = ss.recording;
+    if (out_menu)  *out_menu  = ss.camera_menu;
+    if (out_pb)    *out_pb    = ss.playback;
+    return true;
+#else
+    (void)out_movie; (void)out_rec; (void)out_menu; (void)out_pb;
+    return false;
+#endif
+}
+
+static bool mp_plat_read_pp(int *out_pp)
+{
+#if ZVP_FEAT_ZOOM_LEVER
+    return zvp_bridge_picture_profile_read(out_pp);
+#else
+    (void)out_pp;
+    return false;
+#endif
+}
+
+static bool mp_plat_apply_pp(int pp)
+{
+#if ZVP_FEAT_ZOOM_LEVER
+    return zvp_bridge_picture_profile_apply(pp);
+#else
+    (void)pp;
+    return false;
+#endif
+}
+
+static bool mp_plat_read_tv_is_ntsc(bool *out_is_ntsc)
+{
+    if (!out_is_ntsc) return false;
+    uint32_t tmp = 0u;
+    if (zvp_hal_bkup_read(0x010704FD, &tmp) != 0) {
+        return false;
+    }
+    uint8_t tv = (uint8_t)(tmp & 0xFFu);
+    if (tv != 0u && tv != 1u) {
+        return false;
+    }
+    *out_is_ntsc = (tv == 1u);
+    return true;
+}
+
+static int mp_plat_apply_video_mode(bool to_slow, zvp_mode_preset_hq_t hq_preset, bool is_ntsc)
+{
+    zvp_runtime_t *rt = zvp_runtime_get();
+    if (!rt) return -EINVAL;
+#if ZVP_FEAT_HIRES
+    zvp_hires_mode_t want_hires = ZVP_HIRES_MODE_OFF;
+    if (!to_slow) {
+        want_hires = (hq_preset == ZVP_MODE_PRESET_HQ_1080_150M)
+                         ? ZVP_HIRES_MODE_49K_8B_150M
+                         : ZVP_HIRES_MODE_49K_4K_150M;
+    }
+    int hrc = zvp_hires_set_mode(&rt->hires, want_hires);
+    if (hrc != 0) {
+        zvp_logf("[mode_preset] hires_set_mode(%d) failed rc=%d", (int)want_hires, hrc);
+        return hrc;
+    }
+    if (!is_ntsc) {
+        /* PAL Backup table is not yet verified: keep camera Backup untouched. */
+        return -ENOTSUP;
+    }
+    /* On NTSC: switch movie spec only for HQ 4K 30p (slow HD 60p table stays manual for now). */
+    if (!to_slow) {
+        return zvp_bridge_sync_movie_rec_preset(ZVP_MOVIE_SPEC_4K_30P);
+    }
+    return zvp_bridge_restore_movie_rec_snapshot();
+#else
+    (void)to_slow; (void)hq_preset; (void)is_ntsc;
+    return -ENOTSUP;
+#endif
+}
+
+static void mp_plat_log(const char *msg)
+{
+    if (msg && msg[0]) {
+        zvp_logf("%s", msg);
+    }
+}
+
+static int mod_mode_preset_init(zvp_runtime_t *rt)
+{
+    if (!rt) return -1;
+    zvp_mode_preset_ops_t ops = {
+        .read_shoot_flags = mp_plat_read_shoot_flags,
+        .read_pp          = mp_plat_read_pp,
+        .apply_pp         = mp_plat_apply_pp,
+        .read_tv_is_ntsc  = mp_plat_read_tv_is_ntsc,
+        .apply_video_mode = mp_plat_apply_video_mode,
+        .log_msg          = mp_plat_log,
+    };
+    zvp_mode_preset_init(&rt->mode_preset, &ops);
+
+    zvp_mode_preset_cfg_t disk;
+    size_t len = 0u;
+    if (zvp_hal_read_file(ZVP_MODE_PRESET_PATH, &disk, sizeof(disk), &len) == 0 &&
+        zvp_mode_preset_validate(&disk, len)) {
+        zvp_mode_preset_load_cfg(&rt->mode_preset, &disk);
+        zvp_logf("[mode_preset] loaded cfg auto_pp=%u pill=%u mv_pp=%d st_pp=%d hq=%u slow=%u",
+                 (unsigned)disk.auto_pp_enabled, (unsigned)disk.pill_enabled,
+                 (int)disk.last_movie_pp, (int)disk.last_still_pp,
+                 (unsigned)disk.hq_preset, (unsigned)disk.slow_active);
+    }
+    return 0;
+}
+
+static bool mod_mode_preset_tick(zvp_runtime_t *rt, uint64_t now_ms,
+                                bool *out_need_ui_refresh, bool *out_need_overlay_sync)
+{
+    if (!rt || !rt->plugin_active || !rt->boot_evaluated || zvp_runtime_is_power_quiescing()) {
+        return false;
+    }
+    if (rt->wake_quiet_until_ms != 0u && now_ms < rt->wake_quiet_until_ms) {
+        return false;
+    }
+    if (zvp_mode_preset_tick(&rt->mode_preset, now_ms)) {
+        if (out_need_ui_refresh) *out_need_ui_refresh = true;
+        if (out_need_overlay_sync) *out_need_overlay_sync = true;
+        return true;
+    }
+    return false;
+}
+
+static int mod_mode_preset_reset_factory(zvp_runtime_t *rt)
+{
+    if (!rt) return 0;
+    zvp_mode_preset_cfg_t def;
+    zvp_mode_preset_defaults(&def);
+    zvp_mode_preset_load_cfg(&rt->mode_preset, &def);
+    (void)zvp_hal_remove_file(ZVP_MODE_PRESET_PATH);
+    return 0;
+}
+
+static const zvp_module_t k_mod_mode_preset = {
+    .name          = "mode_preset",
+    .init          = mod_mode_preset_init,
+    .tick          = mod_mode_preset_tick,
+    .reset_factory = mod_mode_preset_reset_factory,
+};
+#endif /* ZVP_FEAT_MODE_PRESET */
+
 static const zvp_module_t *const k_modules[] = {
 #if ZVP_FEAT_CRAW
     &k_mod_craw,
@@ -1705,6 +1863,9 @@ static const zvp_module_t *const k_modules[] = {
 #endif
 #if ZVP_FEAT_REC_LOCK
     &k_mod_rec_lock,
+#endif
+#if ZVP_FEAT_MODE_PRESET
+    &k_mod_mode_preset,
 #endif
     &k_mod_input,
 };

@@ -72,6 +72,9 @@
 #ifndef ZVP_FEAT_REC_LOCK
 #define ZVP_FEAT_REC_LOCK 1
 #endif
+#ifndef ZVP_FEAT_MODE_PRESET
+#define ZVP_FEAT_MODE_PRESET 0
+#endif
 
 #ifdef __cplusplus
 extern "C" {

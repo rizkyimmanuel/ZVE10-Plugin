@@ -323,6 +323,12 @@ void zvp_ui_overlay_mini_build(zvp_ui_t *ui, lv_obj_t *scr);
 void zvp_ui_overlay_mini_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt);
 void zvp_ui_overlay_mini_sync(zvp_ui_t *ui, bool show_mini);
 #endif
+#if ZVP_FEAT_MODE_PRESET
+void zvp_ui_overlay_mode_pill_build(zvp_ui_t *ui, lv_obj_t *scr);
+void zvp_ui_overlay_mode_pill_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt);
+void zvp_ui_overlay_mode_pill_sync(zvp_ui_t *ui, bool show, int32_t y_pos,
+                                      const zvp_runtime_t *rt);
+#endif
 
 #if ZVP_FEAT_PALETTE
 void zvp_ui_overlay_palette_build(zvp_ui_t *ui, lv_obj_t *scr);

@@ -7965,8 +7965,8 @@ static void test_lut_drawer_swipe_gates_and_keys(void)
     assert(zvp_input_process_touch(&st, 10, 30, false) == ZVP_ACT_NONE);
     assert(zvp_input_process_touch(&st, 10, 425, true) == ZVP_ACT_NONE);
     assert(zvp_input_process_touch(&st, 10, 425, false) == ZVP_ACT_NONE);
-    assert(zvp_input_process_touch(&st, 60, 200, true) == ZVP_ACT_NONE);
-    assert(zvp_input_process_touch(&st, 60, 200, false) == ZVP_ACT_NONE);
+    assert(zvp_input_process_touch(&st, 80, 200, true) == ZVP_ACT_NONE);
+    assert(zvp_input_process_touch(&st, 80, 200, false) == ZVP_ACT_NONE);
 
     /* 轻点触发区内部 (x=36) 后直接松手：取消监听并置 mini_suppress_release 防止释放漏穿透 */
     assert(zvp_input_process_touch(&st, 36, 200, true) == ZVP_ACT_CONSUME_SYS);

@@ -52,6 +52,9 @@
 #if ZVP_FEAT_REC_LOCK
 #include "zvp_rec_lock.h"
 #endif
+#if ZVP_FEAT_MODE_PRESET
+#include "zvp_mode_preset.h"
+#endif
 #if ZVP_FEAT_FILE_SHARE
 #include "zvp_share.h"
 #endif
@@ -559,6 +562,9 @@ typedef struct zvp_runtime {
     zvp_rec_lock_ctx_t rec_lock;
     uint32_t           handled_awb_lock_seq;
 #endif
+#if ZVP_FEAT_MODE_PRESET
+    zvp_mode_preset_ctx_t mode_preset;
+#endif
 #if ZVP_FEAT_FILE_SHARE
     zvp_share_ctx_t    share;
 #endif
@@ -632,6 +638,9 @@ bool zvp_runtime_is_bypassed(void);
 bool zvp_runtime_is_power_quiescing(void);
 void zvp_runtime_save_prefs(void);
 void zvp_runtime_reset_prefs(void);
+#if ZVP_FEAT_MODE_PRESET
+void zvp_runtime_save_mode_preset(void);
+#endif
 #if ZVP_FEAT_HIRES
 void zvp_runtime_arm_hires_trial(uint64_t now_ms);
 void zvp_runtime_clear_hires_trial(const char *reason);

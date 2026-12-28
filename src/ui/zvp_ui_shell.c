@@ -315,6 +315,9 @@ void zvp_ui_build(zvp_ui_t *ui)
 #if ZVP_FEAT_SOUND
     zvp_ui_overlay_mini_build(ui, ui->scr);
 #endif
+#if ZVP_FEAT_MODE_PRESET
+    zvp_ui_overlay_mode_pill_build(ui, ui->scr);
+#endif
 #if ZVP_FEAT_PALETTE
     zvp_ui_overlay_palette_build(ui, ui->scr);
 #endif
@@ -385,6 +388,11 @@ void zvp_ui_refresh(zvp_ui_t *ui)
 #if ZVP_FEAT_SOUND
         if (rt->mini_widget_enabled) {
             zvp_ui_overlay_mini_refresh(ui, rt);
+        }
+#endif
+#if ZVP_FEAT_MODE_PRESET
+        if (rt->mode_preset.cfg.pill_enabled) {
+            zvp_ui_overlay_mode_pill_refresh(ui, rt);
         }
 #endif
 #if ZVP_FEAT_PALETTE
@@ -600,11 +608,21 @@ void zvp_ui_sync_overlay(zvp_ui_t *ui)
 #else
     bool show_lut_badge = false;
 #endif
+#if ZVP_FEAT_MODE_PRESET
+    bool show_mpill = (!show_menu && !show_drawer && !pb_open && !show_pal && !show_dial &&
+                       !show_fb_hud && !show_fbrk_hud && !show_dexp_hud && !show_aspect &&
+                       rt->mode_preset.cfg.pill_enabled);
+    int32_t mpill_y = show_mini ? ZVP_MODE_PILL_Y_BELOW_MINI : ZVP_MODE_PILL_Y;
+#else
+    bool show_mpill = false;
+    int32_t mpill_y = 0;
+    (void)mpill_y;
+#endif
 
     bool need_overlay = show_menu || show_drawer || show_mini || show_pal || show_pal_picker ||
                         show_aspect || show_toast || show_pb_focus || show_fb_hud || show_fbrk_hud ||
                         show_dexp_hud || show_dexp_ghost || show_pose || show_status ||
-                        show_lut_badge;
+                        show_lut_badge || show_mpill;
     static bool s_was_overlay = false;
 
     if (need_overlay || show_dial) {
@@ -616,7 +634,7 @@ void zvp_ui_sync_overlay(zvp_ui_t *ui)
                 if (show_menu || show_drawer || show_mini || show_pal ||
                     show_aspect || show_toast || show_fb_hud || show_fbrk_hud ||
                     show_dexp_hud || show_dexp_ghost || show_pose || show_status ||
-                    show_lut_badge) {
+                    show_lut_badge || show_mpill) {
                     zvp_ui_build(ui);
 #if ZVP_FEAT_PB_FOCUS
                 } else if (need_overlay) {
@@ -633,6 +651,9 @@ void zvp_ui_sync_overlay(zvp_ui_t *ui)
                 }
 #if ZVP_FEAT_SOUND
                 zvp_ui_overlay_mini_sync(ui, show_mini);
+#endif
+#if ZVP_FEAT_MODE_PRESET
+                zvp_ui_overlay_mode_pill_sync(ui, show_mpill, mpill_y, rt);
 #endif
 #if ZVP_FEAT_PALETTE
                 zvp_ui_overlay_palette_sync(ui, show_pal, show_pal_picker);
@@ -687,9 +708,11 @@ void zvp_ui_sync_overlay(zvp_ui_t *ui)
                                               : (show_dexp_hud ? ZVP_DEXP_HUD_W : ZVP_FBRK_HUD_W),
                                   show_fb_hud ? ZVP_FB_HUD_H
                                               : (show_dexp_hud ? ZVP_DEXP_HUD_H : ZVP_FBRK_HUD_H));
-        zvp_input_set_extra_float(&rt->input, 3u, false,
-                                  ZVP_FBRK_HUD_X, ZVP_FBRK_HUD_Y,
-                                  ZVP_FBRK_HUD_W, ZVP_FBRK_HUD_H);
+        zvp_input_set_extra_float(&rt->input, 3u, show_mpill,
+                                  show_mpill ? ZVP_MODE_PILL_X : ZVP_FBRK_HUD_X,
+                                  show_mpill ? mpill_y : ZVP_FBRK_HUD_Y,
+                                  show_mpill ? ZVP_MODE_PILL_W : ZVP_FBRK_HUD_W,
+                                  show_mpill ? ZVP_MODE_PILL_H : ZVP_FBRK_HUD_H);
 #if ZVP_FEAT_POSE_GUIDE
         /* 零浮窗纯净取景态：拍摄界面不占任何触控热区（slots 4..6 全关），同步输入接管标志 */
         zvp_input_set_pose_runtime_flags(&rt->input, show_pose,
@@ -720,9 +743,11 @@ void zvp_ui_sync_overlay(zvp_ui_t *ui)
         zvp_input_set_extra_float(&rt->input, 2u, false,
                                   ZVP_FB_HUD_X, ZVP_FB_HUD_Y,
                                   ZVP_FB_HUD_W, ZVP_FB_HUD_H);
-        zvp_input_set_extra_float(&rt->input, 3u, false,
-                                  ZVP_FBRK_HUD_X, ZVP_FBRK_HUD_Y,
-                                  ZVP_FBRK_HUD_W, ZVP_FBRK_HUD_H);
+        zvp_input_set_extra_float(&rt->input, 3u, show_mpill,
+                                  show_mpill ? ZVP_MODE_PILL_X : ZVP_FBRK_HUD_X,
+                                  show_mpill ? mpill_y : ZVP_FBRK_HUD_Y,
+                                  show_mpill ? ZVP_MODE_PILL_W : ZVP_FBRK_HUD_W,
+                                  show_mpill ? ZVP_MODE_PILL_H : ZVP_FBRK_HUD_H);
 #if ZVP_FEAT_POSE_GUIDE
         zvp_input_set_pose_runtime_flags(&rt->input, false,
                                          rt->pose.cfg.rocker_switch != 0u,
@@ -743,6 +768,9 @@ void zvp_ui_sync_overlay(zvp_ui_t *ui)
             }
 #if ZVP_FEAT_SOUND
             zvp_ui_overlay_mini_sync(ui, false);
+#endif
+#if ZVP_FEAT_MODE_PRESET
+            zvp_ui_overlay_mode_pill_sync(ui, false, mpill_y, rt);
 #endif
 #if ZVP_FEAT_PALETTE
             zvp_ui_overlay_palette_sync(ui, false, false);

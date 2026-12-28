@@ -1646,7 +1646,7 @@ uint32_t zvp_input_process_touch(zvp_input_state_t *st,
             int dx = (int)x - (int)st->edge_start_x;
             int dy = (int)y - (int)st->edge_start_y;
             if (st->edge_watch_side == 0u) {
-                if (dx >= 36 && dx > iabs_input(dy)) {
+                if (dx >= 32 && dx * 5 >= iabs_input(dy) * 4) {
                     st->edge_watch_active = false;
                     st->lut_drawer_open = true;
                     st->palette_active = false;
@@ -1685,12 +1685,12 @@ uint32_t zvp_input_process_touch(zvp_input_state_t *st,
             return ZVP_ACT_CONSUME_SYS;
         }
 
-        /* 2. 主拍摄态下按压落在左侧触发区 (x<=48, 调色盘开启时仅限 y∈[56,155] 上方空隙) 或右侧触发区 (x>=591, y∈[56,416]) */
+        /* 2. 主拍摄态下按压落在左侧触发区 (x<=72, 调色盘开启时仅限 y∈[56,155] 上方空隙) 或右侧触发区 (x>=591, y∈[56,416]) */
         int16_t edge_max_y = st->palette_active ? 155 : 416;
         if (is_down && !st->touch_pressed && !st->mini_touch_active &&
             !zvp_input_point_in_any_float(st, x, y)) {
             if (zvp_input_can_open_lut_drawer(st) &&
-                x <= 48 && y >= 56 && y <= edge_max_y) {
+                x <= 72 && y >= 56 && y <= edge_max_y) {
                 st->edge_watch_active = true;
                 st->edge_watch_side = 0u;
                 st->edge_start_x = x;
