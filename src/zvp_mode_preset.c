@@ -473,7 +473,7 @@ int zvp_mode_preset_toggle_hq_slow(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
     }
     if (rc == -ENOTSUP) {
         /* Safe refusal: keep camera hires & Backup untouched and show concise notice. */
-        if (!to_slow && ctx->movie_info.valid && !ctx->movie_info.is_4k) {
+        if (!next_slow && ctx->movie_info.valid && !ctx->movie_info.is_4k) {
             set_notice(ctx, now_ms, "Set 4K mode first", 2200u);
         } else {
             ctx->cfg.slow_active = next_slow ? 1u : 0u;
