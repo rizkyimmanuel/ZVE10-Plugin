@@ -1842,7 +1842,13 @@ static bool mod_mode_preset_tick(zvp_runtime_t *rt, uint64_t now_ms,
     if (rt->wake_quiet_until_ms != 0u && now_ms < (rt->wake_quiet_until_ms + 1500u)) {
         return false;
     }
-    if (zvp_mode_preset_tick(&rt->mode_preset, now_ms)) {
+    bool mp_changed = zvp_mode_preset_tick(&rt->mode_preset, now_ms);
+    bool pb_changed = false;
+    if (rt->input.playback_active != rt->mode_preset.in_playback) {
+        rt->input.playback_active = rt->mode_preset.in_playback;
+        pb_changed = true;
+    }
+    if (mp_changed || pb_changed) {
         if (out_need_ui_refresh) *out_need_ui_refresh = true;
         if (out_need_overlay_sync) *out_need_overlay_sync = true;
         return true;
@@ -1854,6 +1860,7 @@ static void mod_mode_preset_on_resume(zvp_runtime_t *rt, const char *reason)
 {
     (void)reason;
     if (!rt) return;
+    rt->input.playback_active = false;
     zvp_mode_preset_on_resume(&rt->mode_preset);
 }
 

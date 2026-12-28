@@ -566,6 +566,13 @@ void zvp_bridge_end_flush(zvp_native_bridge_t *br)
     s_flush_locked_bits = NULL;
 }
 
+void zvp_bridge_invalidate_overlay_cache(zvp_native_bridge_t *br)
+{
+    (void)br;
+    s_overlay_vis_state = -1;
+    s_shadow_valid = false;
+}
+
 void zvp_bridge_set_overlay_visible(zvp_native_bridge_t *br, bool visible)
 {
     if (!br || !br->canvas_ready || !br->canvas_widget || !br->layer_obj) {

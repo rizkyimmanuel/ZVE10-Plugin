@@ -272,6 +272,40 @@ static void test_wider_left_edge_swipe(void)
     assert((a2 & ZVP_ACT_OPEN_LUT_DRAWER) != 0u);
 }
 
+static void test_playback_and_resume_dirty_flags(void)
+{
+    reset_mock(false);
+    zvp_mode_preset_ctx_t ctx;
+    zvp_mode_preset_ops_t ops = make_ops();
+    zvp_mode_preset_init(&ctx, &ops);
+
+    g_cam.movie_mode = true;
+    g_cam.pp = 7;
+    assert(zvp_mode_preset_tick(&ctx, 100u));
+    assert(zvp_mode_preset_tick(&ctx, 800u));
+    /* Steady state: no changes */
+    assert(!zvp_mode_preset_tick(&ctx, 1400u));
+
+    /* Entering playback must report changed=true so UI hides pill */
+    g_cam.playback = true;
+    assert(zvp_mode_preset_tick(&ctx, 2000u));
+    assert(ctx.in_playback);
+
+    /* Leaving playback must report changed=true so UI restores pill */
+    g_cam.playback = false;
+    assert(zvp_mode_preset_tick(&ctx, 2600u));
+    assert(!ctx.in_playback);
+
+    /* Power-key / sleep-wake resume clears playback/menu & forces dirty tick */
+    g_cam.playback = true;
+    assert(zvp_mode_preset_tick(&ctx, 3200u));
+    g_cam.playback = false;
+    zvp_mode_preset_on_resume(&ctx);
+    assert(!ctx.in_playback);
+    assert(ctx.pill_dirty);
+    assert(zvp_mode_preset_tick(&ctx, 3300u));
+}
+
 int main(void)
 {
     test_cfg_crc_roundtrip();
@@ -280,6 +314,7 @@ int main(void)
     test_pill_toggle_pal_and_ntsc();
     test_retry_cap_when_pp_api_unavailable();
     test_wider_left_edge_swipe();
+    test_playback_and_resume_dirty_flags();
     printf("test_zvp_mode_preset: ALL PASSED\n");
     return 0;
 }

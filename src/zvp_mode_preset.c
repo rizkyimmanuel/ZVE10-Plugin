@@ -266,8 +266,11 @@ void zvp_mode_preset_on_resume(zvp_mode_preset_ctx_t *ctx)
     if (!ctx) return;
     ctx->pp_switch_pending = false;
     ctx->pp_retries = 0u;
+    ctx->in_playback = false;
+    ctx->in_camera_menu = false;
     ctx->last_poll_ms = 0u;
     ctx->last_movie_poll_ms = 0u;
+    ctx->pill_dirty = true;
 }
 
 bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
@@ -276,7 +279,8 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
         return false;
     }
 
-    bool changed = false;
+    bool changed = ctx->pill_dirty;
+    ctx->pill_dirty = false;
     if (ctx->notice_until_ms != 0u && now_ms >= ctx->notice_until_ms) {
         ctx->notice_until_ms = 0u;
         ctx->notice_text[0] = '\0';
@@ -304,6 +308,11 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
     bool movie_mode = false, recording = false, menu_open = false, playback = false;
     if (ctx->ops.read_shoot_flags &&
         ctx->ops.read_shoot_flags(&movie_mode, &recording, &menu_open, &playback)) {
+        if (ctx->is_recording != recording ||
+            ctx->in_camera_menu != menu_open ||
+            ctx->in_playback != playback) {
+            changed = true;
+        }
         ctx->is_recording = recording;
         ctx->in_camera_menu = menu_open;
         ctx->in_playback = playback;
@@ -447,6 +456,7 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
     }
 
     refresh_pill_cache(ctx, now_ms, &changed);
+    ctx->pill_dirty = false;
     return changed;
 }
 

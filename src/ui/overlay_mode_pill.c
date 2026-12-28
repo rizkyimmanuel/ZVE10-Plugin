@@ -127,4 +127,12 @@ void zvp_ui_overlay_mode_pill_sync(zvp_ui_t *ui, bool show, int32_t y_pos,
     }
 }
 
+void zvp_ui_overlay_mode_pill_invalidate(void)
+{
+    s_mpill.last_tone = -1;
+    if (s_mpill.pill_btn) {
+        lv_obj_invalidate(s_mpill.pill_btn);
+    }
+}
+
 #endif /* ZVP_FEAT_MODE_PRESET */

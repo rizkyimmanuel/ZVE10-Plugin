@@ -2270,6 +2270,7 @@ void zvp_runtime_handle_action_mask(uint32_t act_mask)
 #endif
             g_rt.lvgl.cur_touch_pressed = false;
             g_rt.tp_head = g_rt.tp_tail;
+            g_rt.input.playback_active = is_playback_open_fast();
         } else {
 #if ZVP_FEAT_FILM_BRACKET
             /* 打开 C1 主菜单：立即退出胶片包围武装并恢复原滤镜（不等下一拍 tick） */
@@ -2297,6 +2298,9 @@ void zvp_runtime_handle_action_mask(uint32_t act_mask)
         }
         g_rt.lvgl.cur_touch_pressed = false;
         g_rt.tp_head = g_rt.tp_tail;
+        if (!quiescing) {
+            g_rt.input.playback_active = is_playback_open_fast();
+        }
         zvp_ui_set_visible(&g_rt.ui, false);
         if (quiescing) {
             return;
@@ -2460,12 +2464,24 @@ static void trigger_visual_resume(const char *reason)
 #endif
     zvp_logf("[wake] resume(%s) quiet_until=+%ums", reason ? reason : "?",
              (unsigned)ZVP_WAKE_QUIET_MS);
+    g_rt.input.playback_active = false;
+    zvp_bridge_invalidate_overlay_cache(&g_rt.bridge);
     size_t mod_cnt = 0u;
     const zvp_module_t *const *mods = zvp_modules_get(&mod_cnt);
     for (size_t i = 0u; i < mod_cnt; ++i) {
         if (mods[i]->on_resume) {
             zvp_logf("[wake] on_resume %s", mods[i]->name ? mods[i]->name : "?");
             mods[i]->on_resume(&g_rt, reason);
+        }
+    }
+    if (g_rt.ui.built) {
+#if ZVP_FEAT_MODE_PRESET
+        zvp_ui_overlay_mode_pill_invalidate();
+#endif
+        zvp_ui_sync_overlay(&g_rt.ui);
+        if (g_rt.lvgl.initialized && g_rt.lvgl.disp) {
+            zvp_lvgl_port_render(&g_rt.lvgl);
+            lv_refr_now(g_rt.lvgl.disp);
         }
     }
     zvp_logf("[wake] on_resume done");
@@ -3147,6 +3163,7 @@ void zvp_runtime_ui_frame_tick(void)
 #endif
                          g_rt.input.c1_is_down || g_rt.input.fn_is_down;
         for (unsigned i = 0; i < ZVP_INPUT_MAX_EXTRA_FLOATS && !want_60hz; ++i) {
+            if (i == 3u) continue; /* static mode pill stays at 10Hz idle / on-demand touch */
             want_60hz = g_rt.input.extra_floats[i].visible;
         }
 #if ZVP_FEAT_ZOOM_LEVER
@@ -3703,7 +3720,7 @@ static uint32_t dispatch_event_fast(const zvp_infra_input_event_t *ev, bool nati
     bool was_menu = g_rt.input.menu_visible || g_rt.input.lut_drawer_open;
     uint32_t kact = ZVP_ACT_NONE;
     if (!g_rt.input.menu_visible && !g_rt.input.lut_drawer_open &&
-        (g_rt.input.extra_floats[2].visible || g_rt.input.extra_floats[3].visible) &&
+        g_rt.input.extra_floats[2].visible &&
         (keycode == ZVP_KEY_ENTER || keycode == ZVP_KEY_LEGACY_ENTER)) {
         bool is_press = (ev->w2 != 0u);
         kact = ZVP_ACT_CONSUME_SYS;

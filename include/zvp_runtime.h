@@ -210,6 +210,7 @@ bool zvp_bridge_read_ws_timing(const zvp_native_bridge_t *br,
                                uint64_t *out_interval_us);
 int zvp_bridge_ensure_canvas(zvp_native_bridge_t *br);
 void zvp_bridge_set_overlay_visible(zvp_native_bridge_t *br, bool visible);
+void zvp_bridge_invalidate_overlay_cache(zvp_native_bridge_t *br);
 bool zvp_bridge_is_overlay_visible(const zvp_native_bridge_t *br);
 bool zvp_bridge_begin_flush(zvp_native_bridge_t *br);
 void zvp_bridge_end_flush(zvp_native_bridge_t *br);
@@ -367,6 +368,9 @@ void zvp_ui_sync_overlay(zvp_ui_t *ui);
 /* 右上角合并状态浮窗按需渲染：仅显示文本/颜色/位置/显隐变化时置位，渲染完成后清除 */
 bool zvp_ui_overlay_status_redraw_pending(void);
 void zvp_ui_overlay_status_redraw_clear(void);
+#if ZVP_FEAT_MODE_PRESET
+void zvp_ui_overlay_mode_pill_invalidate(void);
+#endif
 #if ZVP_FEAT_ZOOM_LEVER
 /* 每帧推进虚拟模式拨盘旋转动画（仅在拨盘可见且状态变化时调用） */
 void zvp_ui_sync_mode_dial(zvp_ui_t *ui, uint64_t now_ms);
