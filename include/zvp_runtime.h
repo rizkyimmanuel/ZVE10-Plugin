@@ -549,6 +549,9 @@ typedef struct zvp_runtime {
 #endif
     bool shutter_sound_enabled;
     bool mini_widget_enabled;
+    /* External USB-C power hides stock battery icon; show % in top-right status overlay */
+    bool battery_external_power;
+    int  battery_percent;    /* 0..100, -1 = unread */
     /* 状态浮窗温度段：由 zvp_temp.c 后台线程从内核 upm 读取换算（摄氏×10） */
     bool temp_display_enabled; /* 系统页开关，持久化于 prefs v18 temp_overlay_enabled */
     bool temp_valid;
