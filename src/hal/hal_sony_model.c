@@ -407,6 +407,54 @@ bool zvp_hal_model_query_int(int model_id, int info_id, unsigned long key, int *
 #endif
 }
 
+int zvp_hal_model_query_ints(int model_id, int info_id,
+                             const unsigned long *keys, size_t n_keys,
+                             int *out_vals, uint32_t *out_mask)
+{
+#if defined(ZVP_HOST_TEST)
+    (void)model_id;
+    (void)info_id;
+    (void)keys;
+    (void)n_keys;
+    (void)out_vals;
+    if (out_mask) *out_mask = 0u;
+    return -ENOSYS;
+#else
+    if (out_mask) *out_mask = 0u;
+    if (!keys || !out_vals || n_keys == 0u || n_keys > 8u) {
+        return -EINVAL;
+    }
+    if (!zvp_hal_sony_ensure_syms()) {
+        return -ENOSYS;
+    }
+    uint32_t list_buf[8];
+    memset(list_buf, 0, sizeof(list_buf));
+    s_sony_syms.plist_ctor(list_buf, 0u);
+    int rc = s_sony_syms.get_model_info(model_id, info_id, list_buf, NULL);
+    int found = 0;
+    uint32_t mask = 0u;
+    if (rc != 0) {
+        for (size_t i = 0u; i < n_keys; ++i) {
+            int val = 0;
+            if (sony_read_plist_int(list_buf, keys[i], &val)) {
+                out_vals[i] = val;
+                mask |= (1u << i);
+                found++;
+            } else {
+                out_vals[i] = 0;
+            }
+        }
+    } else {
+        for (size_t i = 0u; i < n_keys; ++i) {
+            out_vals[i] = 0;
+        }
+    }
+    s_sony_syms.plist_dtor(list_buf);
+    if (out_mask) *out_mask = mask;
+    return (rc != 0) ? found : -EIO;
+#endif
+}
+
 bool zvp_hal_model_query_int_via(bool prefer_widget, int model_id, int info_id,
                                  unsigned long key_num, unsigned long key_den,
                                  int *out_rc, uint32_t *out_numer, uint32_t *out_denom)

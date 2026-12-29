@@ -270,6 +270,7 @@ void zvp_mode_preset_on_resume(zvp_mode_preset_ctx_t *ctx)
     ctx->in_camera_menu = false;
     ctx->last_poll_ms = 0u;
     ctx->last_movie_poll_ms = 0u;
+    ctx->last_exp_poll_ms = 0u;
     ctx->pill_dirty = true;
 }
 
@@ -408,6 +409,39 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
             }
         } else if (ctx->pp_available) {
             /* Keep last known state without spamming logs */
+        }
+    }
+
+    /* Read-only exposure telemetry probe (zero writes; logs only when values change). */
+    bool exp_poll_due = (ctx->last_exp_poll_ms == 0u ||
+                         now_ms < ctx->last_exp_poll_ms ||
+                         (now_ms - ctx->last_exp_poll_ms) >= ZVP_EXP_PROBE_POLL_MS);
+    if (can_touch_pp && exp_poll_due && ctx->ops.read_exp) {
+        ctx->last_exp_poll_ms = now_ms;
+        zvp_exp_telemetry_t exp;
+        memset(&exp, 0, sizeof(exp));
+        if (ctx->ops.read_exp(&exp)) {
+            if (!ctx->exp_logged || memcmp(&ctx->exp_last, &exp, sizeof(exp)) != 0) {
+                ctx->exp_last = exp;
+                ctx->exp_logged = true;
+                mp_logf(ctx,
+                        "[exp_probe] mv=%d em=%d ap=%d,%d,%d,%d,%d am=0x%x ss=%d/%d,%d/%d,%d/%d sm=0x%x",
+                        (ctx->observed_mode == ZVP_MODE_PRESET_CAM_MOVIE) ? 1 : 0,
+                        (int)exp.exp_mode,
+                        (int)exp.ap_vals[0], (int)exp.ap_vals[1], (int)exp.ap_vals[2],
+                        (int)exp.ap_vals[3], (int)exp.ap_vals[4], (unsigned)exp.ap_mask,
+                        (int)exp.ss_vals[0], (int)exp.ss_vals[1],
+                        (int)exp.ss_vals[2], (int)exp.ss_vals[3],
+                        (int)exp.ss_vals[4], (int)exp.ss_vals[5], (unsigned)exp.ss_mask);
+                mp_logf(ctx,
+                        "[exp_iso] i48=%d,%d,%d,%d,%d,%d im=0x%x i49=%d(%u) i4a=%d(%u) bk=%d,%d(0x%x)",
+                        (int)exp.iso_vals[0], (int)exp.iso_vals[1], (int)exp.iso_vals[2],
+                        (int)exp.iso_vals[3], (int)exp.iso_vals[4], (int)exp.iso_vals[5],
+                        (unsigned)exp.iso_mask,
+                        (int)exp.iso_49, (unsigned)exp.iso_49_ok,
+                        (int)exp.iso_4a, (unsigned)exp.iso_4a_ok,
+                        (int)exp.bk_8c4, (int)exp.bk_b2a, (unsigned)exp.bk_mask);
+            }
         }
     }
 

@@ -20,6 +20,10 @@ typedef struct mock_cam {
     bool last_to_slow;
     zvp_mode_preset_hq_t last_hq_preset;
     zvp_mode_preset_movie_info_t movie_info;
+    zvp_exp_telemetry_t exp_info;
+    int  exp_read_calls;
+    int  log_calls;
+    char last_log[160];
 } mock_cam_t;
 
 static mock_cam_t g_cam;
@@ -64,6 +68,19 @@ static bool mock_read_movie_info(zvp_mode_preset_movie_info_t *out_info)
     return true;
 }
 
+static bool mock_read_exp(zvp_exp_telemetry_t *out_exp)
+{
+    g_cam.exp_read_calls++;
+    *out_exp = g_cam.exp_info;
+    return true;
+}
+
+static void mock_log_msg(const char *msg)
+{
+    g_cam.log_calls++;
+    snprintf(g_cam.last_log, sizeof(g_cam.last_log), "%s", msg ? msg : "");
+}
+
 static int mock_apply_video_mode(bool to_slow, zvp_mode_preset_hq_t hq_preset, bool is_ntsc)
 {
     (void)is_ntsc;
@@ -89,7 +106,9 @@ static zvp_mode_preset_ops_t make_ops(void)
     ops.apply_pp = mock_apply_pp;
     ops.read_tv_is_ntsc = mock_read_tv;
     ops.read_movie_info = mock_read_movie_info;
+    ops.read_exp = mock_read_exp;
     ops.apply_video_mode = mock_apply_video_mode;
+    ops.log_msg = mock_log_msg;
     return ops;
 }
 
@@ -306,6 +325,50 @@ static void test_playback_and_resume_dirty_flags(void)
     assert(zvp_mode_preset_tick(&ctx, 3300u));
 }
 
+static void test_exp_probe_throttled_and_deduped(void)
+{
+    reset_mock(false);
+    zvp_mode_preset_ctx_t ctx;
+    zvp_mode_preset_ops_t ops = make_ops();
+    zvp_mode_preset_init(&ctx, &ops);
+
+    g_cam.movie_mode = false;
+    g_cam.pp = 0;
+    g_cam.exp_info.exp_mode = 4;
+    g_cam.exp_info.ap_mask = 0x7u;
+    g_cam.exp_info.ap_vals[0] = 350;
+    g_cam.exp_info.ss_mask = 0x3u;
+    g_cam.exp_info.ss_vals[0] = 1;
+    g_cam.exp_info.ss_vals[1] = 250;
+
+    zvp_mode_preset_tick(&ctx, 100u);
+    assert(g_cam.exp_read_calls == 1);
+    int logs_after_first = g_cam.log_calls;
+    assert(logs_after_first >= 2); /* [exp_probe] + [exp_iso] */
+
+    /* Within 1000ms throttle -> no extra read */
+    zvp_mode_preset_tick(&ctx, 650u);
+    assert(g_cam.exp_read_calls == 1);
+
+    /* Past 1000ms, unchanged -> reads once, does NOT spam logs */
+    zvp_mode_preset_tick(&ctx, 1200u);
+    assert(g_cam.exp_read_calls == 2);
+    assert(g_cam.log_calls == logs_after_first);
+
+    /* Blocked while recording */
+    g_cam.recording = true;
+    g_cam.exp_info.ss_vals[1] = 50;
+    zvp_mode_preset_tick(&ctx, 2500u);
+    assert(g_cam.exp_read_calls == 2);
+
+    /* Back in standby -> detects change and logs again */
+    g_cam.recording = false;
+    zvp_mode_preset_tick(&ctx, 3100u);
+    assert(g_cam.exp_read_calls == 3);
+    assert(g_cam.log_calls == logs_after_first + 2);
+    assert(ctx.exp_last.ss_vals[1] == 50);
+}
+
 int main(void)
 {
     test_cfg_crc_roundtrip();
@@ -315,6 +378,7 @@ int main(void)
     test_retry_cap_when_pp_api_unavailable();
     test_wider_left_edge_swipe();
     test_playback_and_resume_dirty_flags();
+    test_exp_probe_throttled_and_deduped();
     printf("test_zvp_mode_preset: ALL PASSED\n");
     return 0;
 }

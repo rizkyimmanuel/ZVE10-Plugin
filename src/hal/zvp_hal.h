@@ -125,6 +125,9 @@ bool  zvp_hal_has_model_get_info(void);
 void  zvp_hal_cache_update_i(int item_id, int val);
 
 bool  zvp_hal_model_query_int(int model_id, int info_id, unsigned long key, int *out_val);
+int   zvp_hal_model_query_ints(int model_id, int info_id,
+                               const unsigned long *keys, size_t n_keys,
+                               int *out_vals, uint32_t *out_mask);
 bool  zvp_hal_model_query_int_via(bool prefer_widget, int model_id, int info_id,
                                   unsigned long key_num, unsigned long key_den,
                                   int *out_rc, uint32_t *out_numer, uint32_t *out_denom);

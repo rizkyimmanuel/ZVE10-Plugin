@@ -38,6 +38,7 @@ extern "C" {
 #define ZVP_MODE_PRESET_RETRY_MS         600u
 #define ZVP_MODE_PRESET_POLL_MS          500u
 #define ZVP_MODE_PRESET_MOVIE_POLL_MS    1500u
+#define ZVP_EXP_PROBE_POLL_MS            1000u
 #define ZVP_MODE_PRESET_MAX_RETRIES      3u
 
 /* Pill geometry (compact top-left badge; avoids temp badge and bottom bar) */
@@ -94,6 +95,24 @@ typedef struct zvp_mode_preset_movie_info {
     uint8_t raw_rec_spec;  /* 4K: 0x01071454, HD: 0x01071455 */
 } zvp_mode_preset_movie_info_t;
 
+typedef struct zvp_exp_telemetry {
+    int32_t  exp_mode;    /* CmnViewModelWrpCameraExposureMode (0=unavail) */
+    uint32_t ap_mask;     /* bits 0..4: 0x1b5, 0x1b6, 0x1b7, 0x2f0, 0x2f1 */
+    int32_t  ap_vals[5];
+    uint32_t ss_mask;     /* bits 0..5: 0x1b8..0x1bd */
+    int32_t  ss_vals[6];
+    uint32_t iso_mask;    /* bits 0..5: 0x1f2..0x1f6, 0x428 */
+    int32_t  iso_vals[6];
+    uint8_t  iso_49_ok;
+    uint8_t  iso_4a_ok;
+    uint8_t  bk_mask;     /* bit0: 0x010708c4, bit1: 0x01070b2a */
+    uint8_t  reserved;
+    int32_t  iso_49;      /* info 0x49 key 0x216 */
+    int32_t  iso_4a;      /* info 0x4a key 0x275 */
+    int32_t  bk_8c4;
+    int32_t  bk_b2a;
+} zvp_exp_telemetry_t;
+
 typedef struct zvp_mode_preset_ops {
     bool (*read_shoot_flags)(bool *out_movie_mode, bool *out_recording,
                              bool *out_menu_open, bool *out_playback);
@@ -103,6 +122,8 @@ typedef struct zvp_mode_preset_ops {
     bool (*read_tv_is_ntsc)(bool *out_is_ntsc);
     /* Optional: reads REAL camera movie resolution/fps/hires state (zero writes). */
     bool (*read_movie_info)(zvp_mode_preset_movie_info_t *out_info);
+    /* Optional: read-only exposure telemetry snapshot (zero writes). */
+    bool (*read_exp)(zvp_exp_telemetry_t *out_exp);
     /* Optional: switches hires mode (0=OFF/stock, >0=HQ preset) and movie spec.
      * Return codes: 0=ok, -ENOTSUP=PAL Backup table not verified yet, <0=error. */
     int  (*apply_video_mode)(bool to_slow, zvp_mode_preset_hq_t hq_preset, bool is_ntsc);
@@ -136,6 +157,10 @@ typedef struct zvp_mode_preset_ctx {
     uint64_t                last_movie_poll_ms;
     uint32_t                last_movie_sig;
     bool                    movie_sig_logged;
+
+    zvp_exp_telemetry_t     exp_last;
+    uint64_t                last_exp_poll_ms;
+    bool                    exp_logged;
 
     char                    notice_text[40];
     uint64_t                notice_until_ms;

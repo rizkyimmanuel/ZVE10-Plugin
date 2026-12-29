@@ -1798,6 +1798,57 @@ static int mp_plat_apply_video_mode(bool to_slow, zvp_mode_preset_hq_t hq_preset
 #endif
 }
 
+static bool mp_plat_read_exp(zvp_exp_telemetry_t *out_exp)
+{
+    if (!out_exp) return false;
+    memset(out_exp, 0, sizeof(*out_exp));
+#if ZVP_FEAT_ZOOM_LEVER
+    int32_t em = 0;
+    if (zvp_bridge_exp_mode_read(&em)) {
+        out_exp->exp_mode = em;
+    }
+#endif
+    static const unsigned long k_ap_keys[5]  = { 0x1b5u, 0x1b6u, 0x1b7u, 0x2f0u, 0x2f1u };
+    static const unsigned long k_ss_keys[6]  = { 0x1b8u, 0x1b9u, 0x1bau, 0x1bbu, 0x1bcu, 0x1bdu };
+    static const unsigned long k_iso_keys[6] = { 0x1f2u, 0x1f3u, 0x1f4u, 0x1f5u, 0x1f6u, 0x428u };
+    int vals[6];
+    uint32_t mask = 0u;
+
+    if (zvp_hal_model_query_ints(ZVP_SONY_MODEL_CAMERA_VIEW, 0x34, k_ap_keys, 5u, vals, &mask) >= 0) {
+        out_exp->ap_mask = mask;
+        for (size_t i = 0u; i < 5u; ++i) out_exp->ap_vals[i] = vals[i];
+    }
+    if (zvp_hal_model_query_ints(ZVP_SONY_MODEL_CAMERA_VIEW, 0x35, k_ss_keys, 6u, vals, &mask) >= 0) {
+        out_exp->ss_mask = mask;
+        for (size_t i = 0u; i < 6u; ++i) out_exp->ss_vals[i] = vals[i];
+    }
+    if (zvp_hal_model_query_ints(ZVP_SONY_MODEL_CAMERA_VIEW, 0x48, k_iso_keys, 6u, vals, &mask) >= 0) {
+        out_exp->iso_mask = mask;
+        for (size_t i = 0u; i < 6u; ++i) out_exp->iso_vals[i] = vals[i];
+    }
+    int v = 0;
+    if (zvp_hal_model_query_int(ZVP_SONY_MODEL_CAMERA_VIEW, 0x49, 0x216u, &v)) {
+        out_exp->iso_49 = v;
+        out_exp->iso_49_ok = 1u;
+    }
+    if (zvp_hal_model_query_int(ZVP_SONY_MODEL_CAMERA_VIEW, 0x4a, 0x275u, &v)) {
+        out_exp->iso_4a = v;
+        out_exp->iso_4a_ok = 1u;
+    }
+    uint32_t bk = 0u;
+    if (zvp_hal_mwrap_bk_read(0x010708C4, &bk) == 0) {
+        out_exp->bk_8c4 = (int32_t)(bk & 0xFFu);
+        out_exp->bk_mask |= 1u;
+    }
+    bk = 0u;
+    if (zvp_hal_mwrap_bk_read(0x01070B2A, &bk) == 0) {
+        out_exp->bk_b2a = (int32_t)(bk & 0xFFu);
+        out_exp->bk_mask |= 2u;
+    }
+    return (out_exp->exp_mode != 0 || out_exp->ap_mask != 0u ||
+            out_exp->ss_mask != 0u || out_exp->iso_mask != 0u || out_exp->bk_mask != 0u);
+}
+
 static void mp_plat_log(const char *msg)
 {
     if (msg && msg[0]) {
@@ -1814,6 +1865,7 @@ static int mod_mode_preset_init(zvp_runtime_t *rt)
         .apply_pp         = mp_plat_apply_pp,
         .read_tv_is_ntsc  = mp_plat_read_tv_is_ntsc,
         .read_movie_info  = mp_plat_read_movie_info,
+        .read_exp         = mp_plat_read_exp,
         .apply_video_mode = mp_plat_apply_video_mode,
         .log_msg          = mp_plat_log,
     };
