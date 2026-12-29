@@ -717,6 +717,16 @@ void zvp_runtime_save_mode_preset(void)
     (void)zvp_hal_atomic_write_file(ZVP_MODE_PRESET_DIR, ZVP_MODE_PRESET_PATH,
                                     &g_rt.mode_preset.cfg, sizeof(g_rt.mode_preset.cfg));
 }
+
+void zvp_runtime_save_mode_exp(void)
+{
+    if (zvp_runtime_is_power_quiescing()) {
+        return;
+    }
+    zvp_mode_exp_finalize(&g_rt.mode_preset.exp_cfg);
+    (void)zvp_hal_atomic_write_file(ZVP_MODE_PRESET_DIR, ZVP_MODE_EXP_PATH,
+                                    &g_rt.mode_preset.exp_cfg, sizeof(g_rt.mode_preset.exp_cfg));
+}
 #endif
 
 void zvp_runtime_save_prefs(void)
@@ -1917,6 +1927,8 @@ static void rollback_state_on_gate_block(zvp_gate_status_t st,
 #if ZVP_FEAT_MODE_PRESET
         (void)unlink(ZVP_MODE_PRESET_PATH);
         (void)unlink(ZVP_MODE_PRESET_PATH ".tmp");
+        (void)unlink(ZVP_MODE_EXP_PATH);
+        (void)unlink(ZVP_MODE_EXP_PATH ".tmp");
 #endif
         (void)unlink(ZVP_SHARE_INI_PATH);
         (void)unlink(ZVP_SHARE_INI_PATH ".tmp");
@@ -1936,6 +1948,8 @@ static void rollback_state_on_gate_block(zvp_gate_status_t st,
 #if ZVP_FEAT_MODE_PRESET
         (void)unlink(ZVP_MODE_PRESET_PATH);
         (void)unlink(ZVP_MODE_PRESET_PATH ".tmp");
+        (void)unlink(ZVP_MODE_EXP_PATH);
+        (void)unlink(ZVP_MODE_EXP_PATH ".tmp");
 #endif
         (void)unlink(ZVP_SHARE_INI_PATH);
         (void)unlink(ZVP_SHARE_INI_PATH ".tmp");

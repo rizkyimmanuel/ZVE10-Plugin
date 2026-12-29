@@ -1901,8 +1901,57 @@ static bool mp_plat_read_exp(zvp_exp_telemetry_t *out_exp)
         out_exp->bk_b2a = (int32_t)(bk & 0xFFu);
         out_exp->bk_mask |= 2u;
     }
+    if (zvp_hal_model_query_int(ZVP_SONY_MODEL_CAMERA_VIEW, 0x60, 0x2b2u, &v)) {
+        out_exp->lens_id = v;
+        out_exp->lens_mask |= 1u;
+    }
+    if (zvp_hal_model_query_int(ZVP_SONY_MODEL_CAMERA_VIEW, 0x6c, 0x2eeu, &v)) {
+        out_exp->lens_type = v;
+        out_exp->lens_mask |= 2u;
+    }
+    if (zvp_hal_model_query_int(ZVP_SONY_MODEL_CAMERA_VIEW, 0xb5, 0x4b5u, &v)) {
+        out_exp->lens_ring = v;
+        out_exp->lens_mask |= 4u;
+    }
     return (out_exp->exp_mode != 0 || out_exp->ap_mask != 0u ||
-            out_exp->ss_mask != 0u || out_exp->iso_mask != 0u || out_exp->bk_mask != 0u);
+            out_exp->ss_mask != 0u || out_exp->iso_mask != 0u ||
+            out_exp->bk_mask != 0u || out_exp->lens_mask != 0u);
+}
+
+static bool mp_plat_apply_iso(int iso_idx)
+{
+    const unsigned long k = 0x1EEu;
+    int nrc = 0;
+    int rc = zvp_hal_model_exec_ints(false, ZVP_SONY_MODEL_CAMERA_VIEW,
+                                     0x3Fu, 1u, &k, &iso_idx, &nrc);
+    if (rc == 0) {
+        zvp_hal_cache_update_i(0x3F, iso_idx);
+        return true;
+    }
+    return false;
+}
+
+static bool mp_plat_step_ap(int delta)
+{
+    if (delta != -1 && delta != 1) return false;
+    const unsigned long k = 0x1A7u;
+    int nrc = 0;
+    return zvp_hal_model_exec_ints(false, ZVP_SONY_MODEL_CAMERA_VIEW,
+                                   0x2Du, 1u, &k, &delta, &nrc) == 0;
+}
+
+static bool mp_plat_step_ss(int delta)
+{
+    if (delta != -1 && delta != 1) return false;
+    const unsigned long k = 0x1A8u;
+    int nrc = 0;
+    return zvp_hal_model_exec_ints(false, ZVP_SONY_MODEL_CAMERA_VIEW,
+                                   0x2Cu, 1u, &k, &delta, &nrc) == 0;
+}
+
+static void mp_plat_save_exp_cfg(void)
+{
+    zvp_runtime_save_mode_exp();
 }
 
 static void mp_plat_log(const char *msg)
@@ -1922,6 +1971,10 @@ static int mod_mode_preset_init(zvp_runtime_t *rt)
         .read_tv_is_ntsc  = mp_plat_read_tv_is_ntsc,
         .read_movie_info  = mp_plat_read_movie_info,
         .read_exp         = mp_plat_read_exp,
+        .apply_iso        = mp_plat_apply_iso,
+        .step_ap          = mp_plat_step_ap,
+        .step_ss          = mp_plat_step_ss,
+        .save_exp_cfg     = mp_plat_save_exp_cfg,
         .apply_video_mode = mp_plat_apply_video_mode,
         .log_msg          = mp_plat_log,
     };
@@ -1936,6 +1989,18 @@ static int mod_mode_preset_init(zvp_runtime_t *rt)
                  (unsigned)disk.auto_pp_enabled, (unsigned)disk.pill_enabled,
                  (int)disk.last_movie_pp, (int)disk.last_still_pp,
                  (unsigned)disk.hq_preset, (unsigned)disk.slow_active);
+    }
+    zvp_mode_exp_cfg_t edisk;
+    size_t elen = 0u;
+    if (zvp_hal_read_file(ZVP_MODE_EXP_PATH, &edisk, sizeof(edisk), &elen) == 0 &&
+        zvp_mode_exp_validate(&edisk, elen)) {
+        zvp_mode_preset_load_exp_cfg(&rt->mode_preset, &edisk);
+        zvp_logf("[mode_exp] loaded cfg en=%u ap_dir=%d ss_dir=%d st=%u(%d,%d/%d,%d) mv=%u(%d,%d/%d,%d)",
+                 (unsigned)edisk.enabled, (int)edisk.ap_step_dir, (int)edisk.ss_step_dir,
+                 (unsigned)edisk.still.valid, (int)edisk.still.ap_x100,
+                 (int)edisk.still.ss_num, (int)edisk.still.ss_den, (int)edisk.still.iso_idx,
+                 (unsigned)edisk.movie.valid, (int)edisk.movie.ap_x100,
+                 (int)edisk.movie.ss_num, (int)edisk.movie.ss_den, (int)edisk.movie.iso_idx);
     }
     return 0;
 }
@@ -1978,7 +2043,11 @@ static int mod_mode_preset_reset_factory(zvp_runtime_t *rt)
     zvp_mode_preset_cfg_t def;
     zvp_mode_preset_defaults(&def);
     zvp_mode_preset_load_cfg(&rt->mode_preset, &def);
+    zvp_mode_exp_cfg_t edef;
+    zvp_mode_exp_defaults(&edef);
+    zvp_mode_preset_load_exp_cfg(&rt->mode_preset, &edef);
     (void)zvp_hal_remove_file(ZVP_MODE_PRESET_PATH);
+    (void)zvp_hal_remove_file(ZVP_MODE_EXP_PATH);
     return 0;
 }
 

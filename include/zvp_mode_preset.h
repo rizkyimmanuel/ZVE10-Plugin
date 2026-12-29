@@ -26,8 +26,11 @@ extern "C" {
 
 #define ZVP_MODE_PRESET_DIR              "/setting/zvp"
 #define ZVP_MODE_PRESET_PATH             "/setting/zvp/mode_preset.bin"
+#define ZVP_MODE_EXP_PATH                "/setting/zvp/mode_exp.bin"
 #define ZVP_MODE_PRESET_MAGIC            0x4D505231u /* "MPR1" */
 #define ZVP_MODE_PRESET_VERSION          1u
+#define ZVP_MODE_EXP_MAGIC               0x4D455831u /* "MEX1" */
+#define ZVP_MODE_EXP_VERSION             1u
 
 #define ZVP_MODE_PRESET_DEFAULT_MOVIE_PP 7
 #define ZVP_MODE_PRESET_DEFAULT_STILL_PP 0
@@ -39,6 +42,14 @@ extern "C" {
 #define ZVP_MODE_PRESET_POLL_MS          500u
 #define ZVP_MODE_PRESET_MOVIE_POLL_MS    1500u
 #define ZVP_EXP_PROBE_POLL_MS            1000u
+#define ZVP_EXP_STEP_INTERVAL_MS         120u
+#define ZVP_EXP_ISO_SETTLE_MS            180u
+#define ZVP_EXP_WAIT_PP_MAX_MS           4500u
+#define ZVP_EXP_MAX_AP_STEPS             18u
+#define ZVP_EXP_MAX_SS_STEPS             24u
+#define ZVP_EXP_MAX_STALL_RETRIES        2u
+#define ZVP_EXP_MAX_ISO_RETRIES          2u
+#define ZVP_EXP_MODE_MANUAL              4
 #define ZVP_MODE_PRESET_MAX_RETRIES      3u
 
 /* Pill geometry (compact top-left badge; avoids temp badge and bottom bar) */
@@ -95,8 +106,38 @@ typedef struct zvp_mode_preset_movie_info {
     uint8_t raw_rec_spec;  /* 4K: 0x01071454, HD: 0x01071455 */
 } zvp_mode_preset_movie_info_t;
 
+typedef struct zvp_exp_slot {
+    uint8_t valid;
+    uint8_t reserved[3];
+    int32_t ap_x100;     /* F-number * 100 (e.g. 200 = F2.0) */
+    int32_t ss_num;      /* Shutter numerator (e.g. 1) */
+    int32_t ss_den;      /* Shutter denominator (e.g. 100) */
+    int32_t iso_idx;     /* info=0x48 key=0x1f4 (11=100, 18=500, 22=1250) */
+} zvp_exp_slot_t;
+
+typedef struct zvp_mode_exp_cfg {
+    uint32_t       magic;
+    uint16_t       version;
+    uint8_t        enabled;        /* default 0 (OFF) */
+    uint8_t        reserved;
+    int8_t         ap_step_dir;    /* 0=unlearned, +1/-1: sign of delta that raises F# */
+    int8_t         ss_step_dir;    /* 0=unlearned, +1/-1: sign of delta that lengthens shutter */
+    uint8_t        pad[2];
+    zvp_exp_slot_t still;
+    zvp_exp_slot_t movie;
+    uint32_t       crc32;
+} zvp_mode_exp_cfg_t;
+
+typedef enum zvp_exp_restore_phase {
+    ZVP_EXP_IDLE    = 0,
+    ZVP_EXP_WAIT_PP = 1,
+    ZVP_EXP_SET_ISO = 2,
+    ZVP_EXP_STEP_AP = 3,
+    ZVP_EXP_STEP_SS = 4
+} zvp_exp_restore_phase_t;
+
 typedef struct zvp_exp_telemetry {
-    int32_t  exp_mode;    /* CmnViewModelWrpCameraExposureMode (0=unavail) */
+    int32_t  exp_mode;    /* CmnViewModelWrpCameraExposureMode (0=unavail, 4=M) */
     uint32_t ap_mask;     /* bits 0..4: 0x1b5, 0x1b6, 0x1b7, 0x2f0, 0x2f1 */
     int32_t  ap_vals[5];
     uint32_t ss_mask;     /* bits 0..5: 0x1b8..0x1bd */
@@ -106,11 +147,14 @@ typedef struct zvp_exp_telemetry {
     uint8_t  iso_49_ok;
     uint8_t  iso_4a_ok;
     uint8_t  bk_mask;     /* bit0: 0x010708c4, bit1: 0x01070b2a */
-    uint8_t  reserved;
+    uint8_t  lens_mask;   /* bit0: 0x60/0x2b2, bit1: 0x6c/0x2ee, bit2: 0xb5/0x4b5 */
     int32_t  iso_49;      /* info 0x49 key 0x216 */
     int32_t  iso_4a;      /* info 0x4a key 0x275 */
     int32_t  bk_8c4;
     int32_t  bk_b2a;
+    int32_t  lens_id;
+    int32_t  lens_type;
+    int32_t  lens_ring;
 } zvp_exp_telemetry_t;
 
 typedef struct zvp_mode_preset_ops {
@@ -122,8 +166,13 @@ typedef struct zvp_mode_preset_ops {
     bool (*read_tv_is_ntsc)(bool *out_is_ntsc);
     /* Optional: reads REAL camera movie resolution/fps/hires state (zero writes). */
     bool (*read_movie_info)(zvp_mode_preset_movie_info_t *out_info);
-    /* Optional: read-only exposure telemetry snapshot (zero writes). */
+    /* Optional: read-only exposure + lens ID telemetry snapshot (zero writes). */
     bool (*read_exp)(zvp_exp_telemetry_t *out_exp);
+    /* Optional: exposure write helpers (called only when Auto Exp is ON in M standby). */
+    bool (*apply_iso)(int iso_idx);
+    bool (*step_ap)(int delta);
+    bool (*step_ss)(int delta);
+    void (*save_exp_cfg)(void);
     /* Optional: switches hires mode (0=OFF/stock, >0=HQ preset) and movie spec.
      * Return codes: 0=ok, -ENOTSUP=PAL Backup table not verified yet, <0=error. */
     int  (*apply_video_mode)(bool to_slow, zvp_mode_preset_hq_t hq_preset, bool is_ntsc);
@@ -161,6 +210,26 @@ typedef struct zvp_mode_preset_ctx {
     zvp_exp_telemetry_t     exp_last;
     uint64_t                last_exp_poll_ms;
     bool                    exp_logged;
+    bool                    lens_logged;
+    int32_t                 last_lens_id;
+    int32_t                 last_lens_type;
+    int32_t                 last_lens_ring;
+    uint8_t                 last_lens_mask;
+
+    zvp_mode_exp_cfg_t      exp_cfg;
+    zvp_exp_restore_phase_t exp_phase;
+    zvp_exp_slot_t          exp_target;
+    uint64_t                exp_next_try_ms;
+    uint64_t                exp_wait_deadline_ms;
+    uint8_t                 exp_iso_retries;
+    uint8_t                 exp_steps;
+    uint8_t                 exp_stall_retries;
+    bool                    exp_step_awaiting;
+    int8_t                  exp_pending_delta;
+    int32_t                 exp_prev_ap;
+    int32_t                 exp_prev_ss_num;
+    int32_t                 exp_prev_ss_den;
+    int32_t                 exp_prev_cmp;
 
     char                    notice_text[40];
     uint64_t                notice_until_ms;
@@ -177,6 +246,12 @@ bool     zvp_mode_preset_validate(const zvp_mode_preset_cfg_t *cfg, size_t read_
 
 void zvp_mode_preset_init(zvp_mode_preset_ctx_t *ctx, const zvp_mode_preset_ops_t *ops);
 void zvp_mode_preset_load_cfg(zvp_mode_preset_ctx_t *ctx, const zvp_mode_preset_cfg_t *cfg);
+void zvp_mode_exp_defaults(zvp_mode_exp_cfg_t *cfg);
+void zvp_mode_exp_finalize(zvp_mode_exp_cfg_t *cfg);
+bool zvp_mode_exp_validate(const zvp_mode_exp_cfg_t *cfg, size_t read_len);
+void zvp_mode_preset_load_exp_cfg(zvp_mode_preset_ctx_t *ctx, const zvp_mode_exp_cfg_t *cfg);
+void zvp_mode_preset_set_auto_exp(zvp_mode_preset_ctx_t *ctx, bool enable);
+bool zvp_exp_reading_is_valid(const zvp_exp_telemetry_t *exp);
 void zvp_mode_preset_set_auto_pp(zvp_mode_preset_ctx_t *ctx, bool enable);
 void zvp_mode_preset_set_pill_enabled(zvp_mode_preset_ctx_t *ctx, bool enable);
 void zvp_mode_preset_cycle_hq_preset(zvp_mode_preset_ctx_t *ctx);

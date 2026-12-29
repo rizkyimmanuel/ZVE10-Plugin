@@ -34,6 +34,8 @@ typedef struct zvp_sys_ui_ctx {
     lv_obj_t *lbl_mp_pill;
     lv_obj_t *btn_mp_hq;
     lv_obj_t *lbl_mp_hq;
+    lv_obj_t *btn_mp_autoexp;
+    lv_obj_t *lbl_mp_autoexp;
 #endif
 
     lv_obj_t *btn_recovery;
@@ -142,6 +144,14 @@ static void trigger_mp_hq_cycle(zvp_runtime_t *rt)
     zvp_ui_sync_overlay(&rt->ui);
 }
 
+static void trigger_mp_autoexp_toggle(zvp_runtime_t *rt)
+{
+    if (!rt) return;
+    zvp_mode_preset_set_auto_exp(&rt->mode_preset, !rt->mode_preset.exp_cfg.enabled);
+    zvp_runtime_save_mode_exp();
+    zvp_ui_refresh(&rt->ui);
+}
+
 static void on_mp_autopp_clicked(lv_event_t *e)
 {
     (void)e;
@@ -169,6 +179,16 @@ static void on_mp_hq_clicked(lv_event_t *e)
     if (rt) {
         zvp_ui_set_focus_obj(&rt->ui, s_sys.btn_mp_hq);
         trigger_mp_hq_cycle(rt);
+    }
+}
+
+static void on_mp_autoexp_clicked(lv_event_t *e)
+{
+    (void)e;
+    zvp_runtime_t *rt = zvp_runtime_get();
+    if (rt) {
+        zvp_ui_set_focus_obj(&rt->ui, s_sys.btn_mp_autoexp);
+        trigger_mp_autoexp_toggle(rt);
     }
 }
 #endif
@@ -297,31 +317,39 @@ static void system_build(zvp_ui_t *ui, lv_obj_t *page)
 #endif
 
 #if ZVP_FEAT_MODE_PRESET
-    /* 2.9 Auto-PP & Mode Pill: 3 compact controls (Auto PP | Mode Pill | HQ Preset) */
+    /* 2.9 Mode Preset controls: 4 compact buttons across 608px (Auto PP | Pill | HQ | Auto Exp) */
     const int32_t mp_y = ZVP_FEAT_WIFI_SHELL ? 216 : 168;
     s_sys.btn_mp_autopp = lv_button_create(root);
     lv_obj_set_pos(s_sys.btn_mp_autopp, 16, mp_y);
-    lv_obj_set_size(s_sys.btn_mp_autopp, 196, 42);
+    lv_obj_set_size(s_sys.btn_mp_autopp, 146, 42);
     zvp_ui_style_m1_card(s_sys.btn_mp_autopp, false);
     lv_obj_add_event_cb(s_sys.btn_mp_autopp, on_mp_autopp_clicked, LV_EVENT_CLICKED, NULL);
     s_sys.lbl_mp_autopp = zvp_ui_make_label(s_sys.btn_mp_autopp, "Auto PP: ON", &zvp_font_zh18, ZVP_COLOR_WHITE);
     lv_obj_center(s_sys.lbl_mp_autopp);
 
     s_sys.btn_mp_pill = lv_button_create(root);
-    lv_obj_set_pos(s_sys.btn_mp_pill, 222, mp_y);
-    lv_obj_set_size(s_sys.btn_mp_pill, 196, 42);
+    lv_obj_set_pos(s_sys.btn_mp_pill, 170, mp_y);
+    lv_obj_set_size(s_sys.btn_mp_pill, 146, 42);
     zvp_ui_style_m1_card(s_sys.btn_mp_pill, false);
     lv_obj_add_event_cb(s_sys.btn_mp_pill, on_mp_pill_clicked, LV_EVENT_CLICKED, NULL);
-    s_sys.lbl_mp_pill = zvp_ui_make_label(s_sys.btn_mp_pill, "Mode Pill: ON", &zvp_font_zh18, ZVP_COLOR_WHITE);
+    s_sys.lbl_mp_pill = zvp_ui_make_label(s_sys.btn_mp_pill, "Pill: ON", &zvp_font_zh18, ZVP_COLOR_WHITE);
     lv_obj_center(s_sys.lbl_mp_pill);
 
     s_sys.btn_mp_hq = lv_button_create(root);
-    lv_obj_set_pos(s_sys.btn_mp_hq, 428, mp_y);
-    lv_obj_set_size(s_sys.btn_mp_hq, 196, 42);
+    lv_obj_set_pos(s_sys.btn_mp_hq, 324, mp_y);
+    lv_obj_set_size(s_sys.btn_mp_hq, 146, 42);
     zvp_ui_style_m1_card(s_sys.btn_mp_hq, false);
     lv_obj_add_event_cb(s_sys.btn_mp_hq, on_mp_hq_clicked, LV_EVENT_CLICKED, NULL);
-    s_sys.lbl_mp_hq = zvp_ui_make_label(s_sys.btn_mp_hq, "HQ: 4K 150M", &zvp_font_zh18, ZVP_COLOR_WHITE);
+    s_sys.lbl_mp_hq = zvp_ui_make_label(s_sys.btn_mp_hq, "HQ: 4K", &zvp_font_zh18, ZVP_COLOR_WHITE);
     lv_obj_center(s_sys.lbl_mp_hq);
+
+    s_sys.btn_mp_autoexp = lv_button_create(root);
+    lv_obj_set_pos(s_sys.btn_mp_autoexp, 478, mp_y);
+    lv_obj_set_size(s_sys.btn_mp_autoexp, 146, 42);
+    zvp_ui_style_m1_card(s_sys.btn_mp_autoexp, false);
+    lv_obj_add_event_cb(s_sys.btn_mp_autoexp, on_mp_autoexp_clicked, LV_EVENT_CLICKED, NULL);
+    s_sys.lbl_mp_autoexp = zvp_ui_make_label(s_sys.btn_mp_autoexp, "Auto Exp: OFF", &zvp_font_zh18, ZVP_COLOR_WHITE);
+    lv_obj_center(s_sys.lbl_mp_autoexp);
 #endif
 
     /* 3. 中排通栏：安全复位（两步确认） */
@@ -446,15 +474,22 @@ static void system_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt)
     if (s_sys.btn_mp_pill) {
         bool pl_on = (rt->mode_preset.cfg.pill_enabled != 0u);
         zvp_ui_set_m1_card_active(s_sys.btn_mp_pill, pl_on);
-        zvp_ui_set_label_if_changed(s_sys.lbl_mp_pill, pl_on ? "Mode Pill: ON" : "Mode Pill: OFF");
+        zvp_ui_set_label_if_changed(s_sys.lbl_mp_pill, pl_on ? "Pill: ON" : "Pill: OFF");
         zvp_ui_set_text_color_if_changed(s_sys.lbl_mp_pill,
                                          pl_on ? ZVP_COLOR_EDIT_GREEN : ZVP_COLOR_TEXT_SUB);
     }
     if (s_sys.btn_mp_hq) {
         bool is_1080 = (rt->mode_preset.cfg.hq_preset == (uint8_t)ZVP_MODE_PRESET_HQ_1080_150M);
         zvp_ui_set_m1_card_active(s_sys.btn_mp_hq, true);
-        zvp_ui_set_label_if_changed(s_sys.lbl_mp_hq, is_1080 ? "HQ: 1080p 150M" : "HQ: 4K 150M");
+        zvp_ui_set_label_if_changed(s_sys.lbl_mp_hq, is_1080 ? "HQ: 1080p" : "HQ: 4K");
         zvp_ui_set_text_color_if_changed(s_sys.lbl_mp_hq, ZVP_COLOR_FOCUS_AMBER);
+    }
+    if (s_sys.btn_mp_autoexp) {
+        bool ae_on = (rt->mode_preset.exp_cfg.enabled != 0u);
+        zvp_ui_set_m1_card_active(s_sys.btn_mp_autoexp, ae_on);
+        zvp_ui_set_label_if_changed(s_sys.lbl_mp_autoexp, ae_on ? "Auto Exp: ON" : "Auto Exp: OFF");
+        zvp_ui_set_text_color_if_changed(s_sys.lbl_mp_autoexp,
+                                         ae_on ? ZVP_COLOR_EDIT_GREEN : ZVP_COLOR_TEXT_SUB);
     }
 #endif
 
@@ -566,8 +601,16 @@ static bool system_on_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t act_mask)
     if (cur == s_sys.btn_mp_hq) {
         if (act_mask & ZVP_ACT_NAV_UP) zvp_ui_set_focus_obj(ui, s_sys.card_temp);
         else if (act_mask & (ZVP_ACT_NAV_LEFT | ZVP_ACT_DIAL_PREV)) zvp_ui_set_focus_obj(ui, s_sys.btn_mp_pill);
-        else if (act_mask & (ZVP_ACT_NAV_DOWN | ZVP_ACT_DIAL_NEXT)) zvp_ui_set_focus_obj(ui, s_sys.btn_recovery);
+        else if (act_mask & (ZVP_ACT_NAV_RIGHT | ZVP_ACT_DIAL_NEXT)) zvp_ui_set_focus_obj(ui, s_sys.btn_mp_autoexp);
+        else if (act_mask & ZVP_ACT_NAV_DOWN) zvp_ui_set_focus_obj(ui, s_sys.btn_recovery);
         else if (act_mask & ZVP_ACT_NAV_ENTER) trigger_mp_hq_cycle(rt);
+        return true;
+    }
+    if (cur == s_sys.btn_mp_autoexp) {
+        if (act_mask & ZVP_ACT_NAV_UP) zvp_ui_set_focus_obj(ui, s_sys.card_temp);
+        else if (act_mask & (ZVP_ACT_NAV_LEFT | ZVP_ACT_DIAL_PREV)) zvp_ui_set_focus_obj(ui, s_sys.btn_mp_hq);
+        else if (act_mask & (ZVP_ACT_NAV_DOWN | ZVP_ACT_DIAL_NEXT)) zvp_ui_set_focus_obj(ui, s_sys.btn_recovery);
+        else if (act_mask & ZVP_ACT_NAV_ENTER) trigger_mp_autoexp_toggle(rt);
         return true;
     }
 #endif

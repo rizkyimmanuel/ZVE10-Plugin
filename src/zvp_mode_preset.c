@@ -10,7 +10,7 @@ static void mp_logf(const zvp_mode_preset_ctx_t *ctx, const char *fmt, ...)
     if (!ctx || !ctx->ops.log_msg || !fmt) {
         return;
     }
-    char buf[160];
+    char buf[224];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
@@ -101,6 +101,132 @@ static void refresh_pill_cache(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms, bool
     }
 }
 
+void zvp_mode_exp_defaults(zvp_mode_exp_cfg_t *cfg)
+{
+    if (!cfg) return;
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->magic = ZVP_MODE_EXP_MAGIC;
+    cfg->version = (uint16_t)ZVP_MODE_EXP_VERSION;
+    cfg->enabled = 0u; /* Default OFF until user explicitly enables */
+    zvp_mode_exp_finalize(cfg);
+}
+
+static int8_t sanitize_dir(int8_t d)
+{
+    if (d > 0) return 1;
+    if (d < 0) return -1;
+    return 0;
+}
+
+void zvp_mode_exp_finalize(zvp_mode_exp_cfg_t *cfg)
+{
+    if (!cfg) return;
+    cfg->magic = ZVP_MODE_EXP_MAGIC;
+    cfg->version = (uint16_t)ZVP_MODE_EXP_VERSION;
+    cfg->enabled = cfg->enabled ? 1u : 0u;
+    cfg->ap_step_dir = sanitize_dir(cfg->ap_step_dir);
+    cfg->ss_step_dir = sanitize_dir(cfg->ss_step_dir);
+    cfg->still.valid = cfg->still.valid ? 1u : 0u;
+    cfg->movie.valid = cfg->movie.valid ? 1u : 0u;
+    cfg->crc32 = zvp_mode_preset_crc32(cfg, offsetof(zvp_mode_exp_cfg_t, crc32));
+}
+
+bool zvp_mode_exp_validate(const zvp_mode_exp_cfg_t *cfg, size_t read_len)
+{
+    if (!cfg || read_len != sizeof(*cfg)) {
+        return false;
+    }
+    if (cfg->magic != ZVP_MODE_EXP_MAGIC ||
+        cfg->version != (uint16_t)ZVP_MODE_EXP_VERSION) {
+        return false;
+    }
+    uint32_t expect = zvp_mode_preset_crc32(cfg, offsetof(zvp_mode_exp_cfg_t, crc32));
+    return cfg->crc32 == expect;
+}
+
+bool zvp_exp_reading_is_valid(const zvp_exp_telemetry_t *exp)
+{
+    if (!exp) return false;
+    if (exp->exp_mode != ZVP_EXP_MODE_MANUAL) return false;
+    if ((exp->ap_mask & 0x7u) != 0x7u) return false;
+    if (exp->ap_vals[0] <= 0 || exp->ap_vals[1] <= 0 || exp->ap_vals[2] <= exp->ap_vals[1]) {
+        return false;
+    }
+    if ((exp->ss_mask & 0x3fu) != 0x3fu) return false;
+    for (int i = 0; i < 6; ++i) {
+        if (exp->ss_vals[i] <= 0) return false;
+    }
+    if (exp->ss_vals[2] == exp->ss_vals[4] && exp->ss_vals[3] == exp->ss_vals[5]) {
+        return false;
+    }
+    if ((exp->iso_mask & 0x3fu) != 0x3fu) return false;
+    if (exp->iso_vals[4] <= exp->iso_vals[3] || exp->iso_vals[5] == 0) {
+        return false;
+    }
+    if (exp->iso_49_ok && exp->iso_49 == 255) {
+        return false;
+    }
+    return true;
+}
+
+static void exp_capture_slot(zvp_exp_slot_t *slot, const zvp_exp_telemetry_t *exp)
+{
+    if (!slot || !exp || !zvp_exp_reading_is_valid(exp)) return;
+    slot->valid = 1u;
+    slot->ap_x100 = exp->ap_vals[0];
+    slot->ss_num = exp->ss_vals[0];
+    slot->ss_den = exp->ss_vals[1];
+    slot->iso_idx = exp->iso_vals[2];
+}
+
+static int cmp_rat(int32_t n1, int32_t d1, int32_t n2, int32_t d2)
+{
+    if (n1 <= 0 || d1 <= 0 || n2 <= 0 || d2 <= 0) return 0;
+    uint64_t lhs = (uint64_t)(uint32_t)n1 * (uint64_t)(uint32_t)d2;
+    uint64_t rhs = (uint64_t)(uint32_t)n2 * (uint64_t)(uint32_t)d1;
+    if (lhs < rhs) return -1;
+    if (lhs > rhs) return 1;
+    return 0;
+}
+
+static void exp_cancel(zvp_mode_preset_ctx_t *ctx)
+{
+    ctx->exp_phase = ZVP_EXP_IDLE;
+    ctx->exp_step_awaiting = false;
+    ctx->exp_pending_delta = 0;
+    ctx->exp_iso_retries = 0u;
+    ctx->exp_steps = 0u;
+    ctx->exp_stall_retries = 0u;
+    ctx->exp_prev_cmp = 0;
+}
+
+void zvp_mode_preset_load_exp_cfg(zvp_mode_preset_ctx_t *ctx, const zvp_mode_exp_cfg_t *cfg)
+{
+    if (!ctx || !cfg) return;
+    ctx->exp_cfg = *cfg;
+    zvp_mode_exp_finalize(&ctx->exp_cfg);
+    exp_cancel(ctx);
+}
+
+void zvp_mode_preset_set_auto_exp(zvp_mode_preset_ctx_t *ctx, bool enable)
+{
+    if (!ctx) return;
+    ctx->exp_cfg.enabled = enable ? 1u : 0u;
+    exp_cancel(ctx);
+    if (enable && zvp_exp_reading_is_valid(&ctx->exp_last)) {
+        if (ctx->observed_mode == ZVP_MODE_PRESET_CAM_MOVIE) {
+            exp_capture_slot(&ctx->exp_cfg.movie, &ctx->exp_last);
+        } else if (ctx->observed_mode == ZVP_MODE_PRESET_CAM_STILL) {
+            exp_capture_slot(&ctx->exp_cfg.still, &ctx->exp_last);
+        }
+    }
+    zvp_mode_exp_finalize(&ctx->exp_cfg);
+    mp_logf(ctx, "[mode_exp] auto_exp=%u (st_ok=%u mv_ok=%u)",
+            (unsigned)ctx->exp_cfg.enabled,
+            (unsigned)ctx->exp_cfg.still.valid,
+            (unsigned)ctx->exp_cfg.movie.valid);
+}
+
 void zvp_mode_preset_init(zvp_mode_preset_ctx_t *ctx, const zvp_mode_preset_ops_t *ops)
 {
     if (!ctx) {
@@ -108,6 +234,7 @@ void zvp_mode_preset_init(zvp_mode_preset_ctx_t *ctx, const zvp_mode_preset_ops_
     }
     memset(ctx, 0, sizeof(*ctx));
     zvp_mode_preset_defaults(&ctx->cfg);
+    zvp_mode_exp_defaults(&ctx->exp_cfg);
     if (ops) {
         ctx->ops = *ops;
     }
@@ -266,12 +393,211 @@ void zvp_mode_preset_on_resume(zvp_mode_preset_ctx_t *ctx)
     if (!ctx) return;
     ctx->pp_switch_pending = false;
     ctx->pp_retries = 0u;
+    exp_cancel(ctx);
     ctx->in_playback = false;
     ctx->in_camera_menu = false;
     ctx->last_poll_ms = 0u;
     ctx->last_movie_poll_ms = 0u;
     ctx->last_exp_poll_ms = 0u;
     ctx->pill_dirty = true;
+}
+
+static void exp_step_restore(zvp_mode_preset_ctx_t *ctx, const zvp_exp_telemetry_t *exp,
+                             bool exp_valid, uint64_t now_ms)
+{
+    if (!ctx->exp_cfg.enabled || !exp_valid) {
+        if (ctx->exp_phase != ZVP_EXP_IDLE && !ctx->exp_cfg.enabled) {
+            exp_cancel(ctx);
+        } else if (ctx->exp_phase != ZVP_EXP_IDLE && ctx->exp_phase != ZVP_EXP_WAIT_PP) {
+            exp_cancel(ctx);
+        }
+        return;
+    }
+
+    if (ctx->exp_phase == ZVP_EXP_WAIT_PP) {
+        if (now_ms < ctx->exp_next_try_ms) {
+            return;
+        }
+        if (ctx->pp_switch_pending && now_ms < ctx->exp_wait_deadline_ms) {
+            return;
+        }
+        ctx->exp_phase = ZVP_EXP_SET_ISO;
+        ctx->exp_iso_retries = 0u;
+        ctx->exp_steps = 0u;
+        ctx->exp_stall_retries = 0u;
+        ctx->exp_step_awaiting = false;
+        ctx->exp_prev_cmp = 0;
+        ctx->exp_next_try_ms = now_ms;
+    }
+
+    if (now_ms < ctx->exp_next_try_ms) {
+        return;
+    }
+
+    if (ctx->exp_phase == ZVP_EXP_SET_ISO) {
+        int target_iso = ctx->exp_target.iso_idx;
+        int min_iso = exp->iso_vals[3];
+        int max_iso = exp->iso_vals[4];
+        if (target_iso == 0 || !ctx->ops.apply_iso) {
+            /* Keep AUTO ISO untouched until index 0 is verified on hardware. */
+            ctx->exp_phase = ZVP_EXP_STEP_AP;
+            ctx->exp_steps = 0u;
+            ctx->exp_stall_retries = 0u;
+            ctx->exp_step_awaiting = false;
+            ctx->exp_prev_cmp = 0;
+        } else {
+            if (target_iso < min_iso) target_iso = min_iso;
+            if (target_iso > max_iso) target_iso = max_iso;
+            int cur_iso = exp->iso_vals[2];
+            if (cur_iso == target_iso) {
+                mp_logf(ctx, "[mode_exp] ISO ok=%d", cur_iso);
+                ctx->exp_phase = ZVP_EXP_STEP_AP;
+                ctx->exp_steps = 0u;
+                ctx->exp_stall_retries = 0u;
+                ctx->exp_step_awaiting = false;
+                ctx->exp_prev_cmp = 0;
+            } else if (ctx->exp_iso_retries >= ZVP_EXP_MAX_ISO_RETRIES) {
+                mp_logf(ctx, "[mode_exp] ISO gave up want=%d got=%d", target_iso, cur_iso);
+                ctx->exp_phase = ZVP_EXP_STEP_AP;
+                ctx->exp_steps = 0u;
+                ctx->exp_stall_retries = 0u;
+                ctx->exp_step_awaiting = false;
+                ctx->exp_prev_cmp = 0;
+            } else {
+                ctx->exp_iso_retries++;
+                bool ok = ctx->ops.apply_iso(target_iso);
+                mp_logf(ctx, "[mode_exp] ISO set %d -> %d try=%u ok=%d",
+                        cur_iso, target_iso, (unsigned)ctx->exp_iso_retries, ok ? 1 : 0);
+                ctx->exp_next_try_ms = now_ms + ZVP_EXP_ISO_SETTLE_MS;
+                return;
+            }
+        }
+    }
+
+    if (ctx->exp_phase == ZVP_EXP_STEP_AP) {
+        int target_ap = ctx->exp_target.ap_x100;
+        if (target_ap < exp->ap_vals[1]) target_ap = exp->ap_vals[1];
+        if (target_ap > exp->ap_vals[2]) target_ap = exp->ap_vals[2];
+        int cur_ap = exp->ap_vals[0];
+
+        if (ctx->exp_step_awaiting) {
+            ctx->exp_step_awaiting = false;
+            if (cur_ap == ctx->exp_prev_ap) {
+                ctx->exp_stall_retries++;
+                if (ctx->exp_stall_retries >= ZVP_EXP_MAX_STALL_RETRIES) {
+                    mp_logf(ctx, "[mode_exp] AP stalled at %d want=%d", cur_ap, target_ap);
+                    ctx->exp_phase = ZVP_EXP_STEP_SS;
+                    ctx->exp_steps = 0u;
+                    ctx->exp_stall_retries = 0u;
+                    ctx->exp_prev_cmp = 0;
+                }
+            } else {
+                ctx->exp_stall_retries = 0u;
+                if (ctx->exp_cfg.ap_step_dir == 0 && ctx->exp_pending_delta != 0) {
+                    int8_t learned = (cur_ap > ctx->exp_prev_ap)
+                                         ? ctx->exp_pending_delta
+                                         : (int8_t)(-ctx->exp_pending_delta);
+                    ctx->exp_cfg.ap_step_dir = learned;
+                    zvp_mode_exp_finalize(&ctx->exp_cfg);
+                    if (ctx->ops.save_exp_cfg) ctx->ops.save_exp_cfg();
+                    mp_logf(ctx, "[mode_exp] AP dir=%d", (int)learned);
+                }
+                int new_cmp = (cur_ap < target_ap) ? -1 : ((cur_ap > target_ap) ? 1 : 0);
+                if (new_cmp != 0 && ctx->exp_prev_cmp != 0 && new_cmp != ctx->exp_prev_cmp) {
+                    mp_logf(ctx, "[mode_exp] AP crossed %d (want=%d) stop", cur_ap, target_ap);
+                    ctx->exp_phase = ZVP_EXP_STEP_SS;
+                    ctx->exp_steps = 0u;
+                    ctx->exp_stall_retries = 0u;
+                    ctx->exp_prev_cmp = 0;
+                }
+            }
+        }
+
+        if (ctx->exp_phase == ZVP_EXP_STEP_AP) {
+            if (cur_ap == target_ap || !ctx->ops.step_ap || ctx->exp_steps >= ZVP_EXP_MAX_AP_STEPS) {
+                mp_logf(ctx, "[mode_exp] AP done cur=%d want=%d steps=%u",
+                        cur_ap, target_ap, (unsigned)ctx->exp_steps);
+                ctx->exp_phase = ZVP_EXP_STEP_SS;
+                ctx->exp_steps = 0u;
+                ctx->exp_stall_retries = 0u;
+                ctx->exp_prev_cmp = 0;
+            } else {
+                int8_t dir = ctx->exp_cfg.ap_step_dir ? ctx->exp_cfg.ap_step_dir : 1;
+                int8_t delta = (target_ap > cur_ap) ? dir : (int8_t)(-dir);
+                ctx->exp_prev_ap = cur_ap;
+                ctx->exp_prev_cmp = (cur_ap < target_ap) ? -1 : 1;
+                ctx->exp_pending_delta = delta;
+                ctx->exp_step_awaiting = true;
+                ctx->exp_steps++;
+                (void)ctx->ops.step_ap((int)delta);
+                ctx->exp_next_try_ms = now_ms + ZVP_EXP_STEP_INTERVAL_MS;
+                return;
+            }
+        }
+    }
+
+    if (ctx->exp_phase == ZVP_EXP_STEP_SS) {
+        int32_t tn = ctx->exp_target.ss_num;
+        int32_t td = ctx->exp_target.ss_den;
+        if (cmp_rat(tn, td, exp->ss_vals[2], exp->ss_vals[3]) < 0) {
+            tn = exp->ss_vals[2]; td = exp->ss_vals[3];
+        }
+        if (cmp_rat(tn, td, exp->ss_vals[4], exp->ss_vals[5]) > 0) {
+            tn = exp->ss_vals[4]; td = exp->ss_vals[5];
+        }
+        int32_t cn = exp->ss_vals[0];
+        int32_t cd = exp->ss_vals[1];
+
+        if (ctx->exp_step_awaiting) {
+            ctx->exp_step_awaiting = false;
+            int move_cmp = cmp_rat(cn, cd, ctx->exp_prev_ss_num, ctx->exp_prev_ss_den);
+            if (move_cmp == 0) {
+                ctx->exp_stall_retries++;
+                if (ctx->exp_stall_retries >= ZVP_EXP_MAX_STALL_RETRIES) {
+                    mp_logf(ctx, "[mode_exp] SS stalled at %d/%d want=%d/%d",
+                            (int)cn, (int)cd, (int)tn, (int)td);
+                    exp_cancel(ctx);
+                    return;
+                }
+            } else {
+                ctx->exp_stall_retries = 0u;
+                if (ctx->exp_cfg.ss_step_dir == 0 && ctx->exp_pending_delta != 0) {
+                    int8_t learned = (move_cmp > 0)
+                                         ? ctx->exp_pending_delta
+                                         : (int8_t)(-ctx->exp_pending_delta);
+                    ctx->exp_cfg.ss_step_dir = learned;
+                    zvp_mode_exp_finalize(&ctx->exp_cfg);
+                    if (ctx->ops.save_exp_cfg) ctx->ops.save_exp_cfg();
+                    mp_logf(ctx, "[mode_exp] SS dir=%d", (int)learned);
+                }
+                int new_cmp = cmp_rat(cn, cd, tn, td);
+                if (new_cmp != 0 && ctx->exp_prev_cmp != 0 && new_cmp != ctx->exp_prev_cmp) {
+                    mp_logf(ctx, "[mode_exp] SS crossed %d/%d (want=%d/%d) stop",
+                            (int)cn, (int)cd, (int)tn, (int)td);
+                    exp_cancel(ctx);
+                    return;
+                }
+            }
+        }
+
+        int cur_cmp = cmp_rat(cn, cd, tn, td);
+        if (cur_cmp == 0 || !ctx->ops.step_ss || ctx->exp_steps >= ZVP_EXP_MAX_SS_STEPS) {
+            mp_logf(ctx, "[mode_exp] SS done cur=%d/%d want=%d/%d steps=%u",
+                    (int)cn, (int)cd, (int)tn, (int)td, (unsigned)ctx->exp_steps);
+            exp_cancel(ctx);
+            return;
+        }
+        int8_t dir = ctx->exp_cfg.ss_step_dir ? ctx->exp_cfg.ss_step_dir : 1;
+        int8_t delta = (cur_cmp < 0) ? dir : (int8_t)(-dir);
+        ctx->exp_prev_ss_num = cn;
+        ctx->exp_prev_ss_den = cd;
+        ctx->exp_prev_cmp = cur_cmp;
+        ctx->exp_pending_delta = delta;
+        ctx->exp_step_awaiting = true;
+        ctx->exp_steps++;
+        (void)ctx->ops.step_ss((int)delta);
+        ctx->exp_next_try_ms = now_ms + ZVP_EXP_STEP_INTERVAL_MS;
+    }
 }
 
 bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
@@ -288,8 +614,11 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
         changed = true;
     }
 
+    uint64_t poll_interval = (ctx->exp_phase != ZVP_EXP_IDLE)
+                                 ? ZVP_EXP_STEP_INTERVAL_MS
+                                 : ZVP_MODE_PRESET_POLL_MS;
     if (ctx->last_poll_ms != 0u && now_ms >= ctx->last_poll_ms &&
-        (now_ms - ctx->last_poll_ms) < ZVP_MODE_PRESET_POLL_MS) {
+        (now_ms - ctx->last_poll_ms) < poll_interval) {
         if (changed) {
             refresh_pill_cache(ctx, now_ms, &changed);
         }
@@ -307,8 +636,9 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
     }
 
     bool movie_mode = false, recording = false, menu_open = false, playback = false;
-    if (ctx->ops.read_shoot_flags &&
-        ctx->ops.read_shoot_flags(&movie_mode, &recording, &menu_open, &playback)) {
+    bool flags_ok = (ctx->ops.read_shoot_flags != NULL) &&
+                    ctx->ops.read_shoot_flags(&movie_mode, &recording, &menu_open, &playback);
+    if (flags_ok) {
         if (ctx->is_recording != recording ||
             ctx->in_camera_menu != menu_open ||
             ctx->in_playback != playback) {
@@ -332,6 +662,22 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
                 ctx->cfg.last_still_pp = clamp_pp(ctx->current_pp);
                 zvp_mode_preset_finalize(&ctx->cfg);
             }
+            /* Save user's last valid M exposure of the mode we are leaving (never mid-restore). */
+            if (ctx->exp_phase == ZVP_EXP_IDLE && zvp_exp_reading_is_valid(&ctx->exp_last)) {
+                bool saved_slot = false;
+                if (prev == ZVP_MODE_PRESET_CAM_MOVIE) {
+                    exp_capture_slot(&ctx->exp_cfg.movie, &ctx->exp_last);
+                    saved_slot = true;
+                } else if (prev == ZVP_MODE_PRESET_CAM_STILL) {
+                    exp_capture_slot(&ctx->exp_cfg.still, &ctx->exp_last);
+                    saved_slot = true;
+                }
+                if (saved_slot) {
+                    zvp_mode_exp_finalize(&ctx->exp_cfg);
+                    if (ctx->ops.save_exp_cfg) ctx->ops.save_exp_cfg();
+                }
+            }
+            exp_cancel(ctx);
             if (prev != ZVP_MODE_PRESET_CAM_UNKNOWN) {
                 ctx->pp_switch_pending = (ctx->cfg.auto_pp_enabled != 0u);
                 ctx->pp_target = (cur == ZVP_MODE_PRESET_CAM_MOVIE)
@@ -339,12 +685,29 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
                                      : (int)ctx->cfg.last_still_pp;
                 ctx->pp_retries = 0u;
                 ctx->pp_next_try_ms = now_ms + ZVP_MODE_PRESET_DEBOUNCE_MS;
+                if (ctx->exp_cfg.enabled) {
+                    const zvp_exp_slot_t *dst = (cur == ZVP_MODE_PRESET_CAM_MOVIE)
+                                                    ? &ctx->exp_cfg.movie
+                                                    : &ctx->exp_cfg.still;
+                    if (dst->valid) {
+                        ctx->exp_phase = ZVP_EXP_WAIT_PP;
+                        ctx->exp_target = *dst;
+                        ctx->exp_next_try_ms = now_ms + ZVP_MODE_PRESET_DEBOUNCE_MS;
+                        ctx->exp_wait_deadline_ms = now_ms + ZVP_EXP_WAIT_PP_MAX_MS;
+                        mp_logf(ctx, "[mode_exp] queued mode=%d want ap=%d ss=%d/%d iso=%d",
+                                (int)cur, (int)dst->ap_x100, (int)dst->ss_num,
+                                (int)dst->ss_den, (int)dst->iso_idx);
+                    }
+                }
             }
             changed = true;
         }
     }
 
-    bool can_touch_pp = !ctx->is_recording && !ctx->in_camera_menu && !ctx->in_playback;
+    bool can_touch_pp = flags_ok && !ctx->is_recording && !ctx->in_camera_menu && !ctx->in_playback;
+    if (!can_touch_pp && ctx->exp_phase != ZVP_EXP_IDLE) {
+        exp_cancel(ctx);
+    }
 
     /* Read REAL movie resolution / fps / hires state when in Movie standby (throttled, zero writes). */
     bool movie_poll_due = (ctx->last_movie_poll_ms == 0u ||
@@ -412,8 +775,9 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
         }
     }
 
-    /* Read-only exposure telemetry probe (zero writes; logs only when values change). */
-    bool exp_poll_due = (ctx->last_exp_poll_ms == 0u ||
+    /* Read-only exposure + Lens ID probe & guarded Auto Exp restore state machine. */
+    bool exp_poll_due = (ctx->exp_phase != ZVP_EXP_IDLE) ||
+                        (ctx->last_exp_poll_ms == 0u ||
                          now_ms < ctx->last_exp_poll_ms ||
                          (now_ms - ctx->last_exp_poll_ms) >= ZVP_EXP_PROBE_POLL_MS);
     if (can_touch_pp && exp_poll_due && ctx->ops.read_exp) {
@@ -421,6 +785,7 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
         zvp_exp_telemetry_t exp;
         memset(&exp, 0, sizeof(exp));
         if (ctx->ops.read_exp(&exp)) {
+            bool exp_valid = zvp_exp_reading_is_valid(&exp);
             if (!ctx->exp_logged || memcmp(&ctx->exp_last, &exp, sizeof(exp)) != 0) {
                 ctx->exp_last = exp;
                 ctx->exp_logged = true;
@@ -441,6 +806,34 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
                         (int)exp.iso_49, (unsigned)exp.iso_49_ok,
                         (int)exp.iso_4a, (unsigned)exp.iso_4a_ok,
                         (int)exp.bk_8c4, (int)exp.bk_b2a, (unsigned)exp.bk_mask);
+            }
+            if (exp.lens_mask != 0u &&
+                (!ctx->lens_logged ||
+                 ctx->last_lens_mask != exp.lens_mask ||
+                 ctx->last_lens_id != exp.lens_id ||
+                 ctx->last_lens_type != exp.lens_type ||
+                 ctx->last_lens_ring != exp.lens_ring)) {
+                ctx->lens_logged = true;
+                ctx->last_lens_mask = exp.lens_mask;
+                ctx->last_lens_id = exp.lens_id;
+                ctx->last_lens_type = exp.lens_type;
+                ctx->last_lens_ring = exp.lens_ring;
+                mp_logf(ctx, "[lens_id] mask=0x%x id=%d type=%d ring=%d",
+                        (unsigned)exp.lens_mask, (int)exp.lens_id,
+                        (int)exp.lens_type, (int)exp.lens_ring);
+            }
+            /* Track live manual changes only when fully settled (never during PP switch or restore). */
+            if (exp_valid && ctx->exp_phase == ZVP_EXP_IDLE && !ctx->pp_switch_pending &&
+                ctx->observed_mode != ZVP_MODE_PRESET_CAM_UNKNOWN &&
+                ctx->stable_mode == ctx->observed_mode) {
+                if (ctx->stable_mode == ZVP_MODE_PRESET_CAM_MOVIE) {
+                    exp_capture_slot(&ctx->exp_cfg.movie, &exp);
+                } else if (ctx->stable_mode == ZVP_MODE_PRESET_CAM_STILL) {
+                    exp_capture_slot(&ctx->exp_cfg.still, &exp);
+                }
+            }
+            if (ctx->exp_phase != ZVP_EXP_IDLE) {
+                exp_step_restore(ctx, &exp, exp_valid, now_ms);
             }
         }
     }

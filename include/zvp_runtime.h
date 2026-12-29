@@ -651,6 +651,7 @@ void zvp_runtime_save_prefs(void);
 void zvp_runtime_reset_prefs(void);
 #if ZVP_FEAT_MODE_PRESET
 void zvp_runtime_save_mode_preset(void);
+void zvp_runtime_save_mode_exp(void);
 #endif
 #if ZVP_FEAT_HIRES
 void zvp_runtime_arm_hires_trial(uint64_t now_ms);

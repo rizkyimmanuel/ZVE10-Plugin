@@ -22,9 +22,24 @@ typedef struct mock_cam {
     zvp_mode_preset_movie_info_t movie_info;
     zvp_exp_telemetry_t exp_info;
     int  exp_read_calls;
+    int  iso_apply_calls;
+    int  ap_step_calls;
+    int  ss_step_calls;
+    int  exp_save_calls;
+    int  ap_idx;
+    int  ss_idx;
+    int  ap_real_sign;   /* +1: delta=+1 raises F#, -1: delta=+1 lowers F# */
+    int  ss_real_sign;   /* +1: delta=+1 lengthens time, -1: delta=+1 shortens time */
+    bool ap_locked;
+    bool ss_locked;
+    bool sim_exp;
     int  log_calls;
-    char last_log[160];
+    char last_log[224];
 } mock_cam_t;
+
+static const int32_t k_mock_ap[7] = { 140, 200, 280, 350, 400, 560, 800 };
+static const int32_t k_mock_ss_n[7] = { 1, 1, 1, 1, 1, 1, 30 };
+static const int32_t k_mock_ss_d[7] = { 4000, 250, 200, 100, 50, 4, 1 };
 
 static mock_cam_t g_cam;
 
@@ -71,8 +86,73 @@ static bool mock_read_movie_info(zvp_mode_preset_movie_info_t *out_info)
 static bool mock_read_exp(zvp_exp_telemetry_t *out_exp)
 {
     g_cam.exp_read_calls++;
+    if (g_cam.sim_exp) {
+        g_cam.exp_info.exp_mode = 4;
+        g_cam.exp_info.ap_mask = 0x1fu;
+        g_cam.exp_info.ap_vals[0] = k_mock_ap[g_cam.ap_idx];
+        g_cam.exp_info.ap_vals[1] = 140;
+        g_cam.exp_info.ap_vals[2] = 800;
+        g_cam.exp_info.ss_mask = 0x3fu;
+        g_cam.exp_info.ss_vals[0] = k_mock_ss_n[g_cam.ss_idx];
+        g_cam.exp_info.ss_vals[1] = k_mock_ss_d[g_cam.ss_idx];
+        g_cam.exp_info.ss_vals[2] = 1;
+        g_cam.exp_info.ss_vals[3] = 4000;
+        g_cam.exp_info.ss_vals[4] = g_cam.movie_mode ? 1 : 30;
+        g_cam.exp_info.ss_vals[5] = g_cam.movie_mode ? 4 : 1;
+        g_cam.exp_info.iso_mask = 0x3fu;
+        g_cam.exp_info.iso_vals[0] = 11;
+        g_cam.exp_info.iso_vals[1] = 29;
+        g_cam.exp_info.iso_vals[3] = (g_cam.pp == 7) ? 18 : 11;
+        g_cam.exp_info.iso_vals[4] = 29;
+        g_cam.exp_info.iso_vals[5] = 1;
+        g_cam.exp_info.iso_49_ok = 1u;
+        g_cam.exp_info.iso_49 = (g_cam.pp == 7) ? 11 : 0;
+        if (g_cam.exp_info.iso_vals[2] < g_cam.exp_info.iso_vals[3]) {
+            g_cam.exp_info.iso_vals[2] = g_cam.exp_info.iso_vals[3];
+        }
+    }
     *out_exp = g_cam.exp_info;
     return true;
+}
+
+static bool mock_apply_iso(int iso_idx)
+{
+    g_cam.iso_apply_calls++;
+    int min_iso = (g_cam.pp == 7) ? 18 : 11;
+    if (iso_idx < min_iso) iso_idx = min_iso;
+    if (iso_idx > 29) iso_idx = 29;
+    g_cam.exp_info.iso_vals[2] = iso_idx;
+    return true;
+}
+
+static bool mock_step_ap(int delta)
+{
+    g_cam.ap_step_calls++;
+    if (g_cam.ap_locked) return true;
+    int move = delta * (g_cam.ap_real_sign ? g_cam.ap_real_sign : 1);
+    int next = g_cam.ap_idx + move;
+    if (next < 0) next = 0;
+    if (next > 6) next = 6;
+    g_cam.ap_idx = next;
+    return true;
+}
+
+static bool mock_step_ss(int delta)
+{
+    g_cam.ss_step_calls++;
+    if (g_cam.ss_locked) return true;
+    int move = delta * (g_cam.ss_real_sign ? g_cam.ss_real_sign : 1);
+    int next = g_cam.ss_idx + move;
+    int max_idx = g_cam.movie_mode ? 5 : 6;
+    if (next < 0) next = 0;
+    if (next > max_idx) next = max_idx;
+    g_cam.ss_idx = next;
+    return true;
+}
+
+static void mock_save_exp_cfg(void)
+{
+    g_cam.exp_save_calls++;
 }
 
 static void mock_log_msg(const char *msg)
@@ -107,6 +187,10 @@ static zvp_mode_preset_ops_t make_ops(void)
     ops.read_tv_is_ntsc = mock_read_tv;
     ops.read_movie_info = mock_read_movie_info;
     ops.read_exp = mock_read_exp;
+    ops.apply_iso = mock_apply_iso;
+    ops.step_ap = mock_step_ap;
+    ops.step_ss = mock_step_ss;
+    ops.save_exp_cfg = mock_save_exp_cfg;
     ops.apply_video_mode = mock_apply_video_mode;
     ops.log_msg = mock_log_msg;
     return ops;
@@ -369,6 +453,157 @@ static void test_exp_probe_throttled_and_deduped(void)
     assert(ctx.exp_last.ss_vals[1] == 50);
 }
 
+static void test_exp_cfg_and_sentinel_reject(void)
+{
+    zvp_mode_exp_cfg_t cfg;
+    zvp_mode_exp_defaults(&cfg);
+    assert(cfg.enabled == 0u);
+    assert(zvp_mode_exp_validate(&cfg, sizeof(cfg)));
+    cfg.enabled = 1u;
+    assert(!zvp_mode_exp_validate(&cfg, sizeof(cfg)));
+    zvp_mode_exp_finalize(&cfg);
+    assert(zvp_mode_exp_validate(&cfg, sizeof(cfg)));
+
+    zvp_exp_telemetry_t e;
+    memset(&e, 0, sizeof(e));
+    assert(!zvp_exp_reading_is_valid(&e)); /* em=0 */
+
+    e.exp_mode = 4;
+    e.ap_mask = 0x1fu; e.ap_vals[0] = 0; e.ap_vals[1] = 100; e.ap_vals[2] = 100;
+    e.ss_mask = 0x3fu; e.ss_vals[0] = 1; e.ss_vals[1] = 60; e.ss_vals[2] = 1; e.ss_vals[3] = 1; e.ss_vals[4] = 1; e.ss_vals[5] = 1;
+    e.iso_mask = 0x3fu; e.iso_vals[2] = 42; e.iso_vals[3] = 42; e.iso_vals[4] = 42; e.iso_vals[5] = 0;
+    e.iso_49_ok = 1u; e.iso_49 = 255;
+    assert(!zvp_exp_reading_is_valid(&e)); /* boot/unplug sentinel */
+
+    e.ap_vals[0] = 200; e.ap_vals[1] = 140; e.ap_vals[2] = 1600;
+    e.ss_vals[1] = 100; e.ss_vals[3] = 4000; e.ss_vals[4] = 30;
+    e.iso_vals[2] = 11; e.iso_vals[3] = 11; e.iso_vals[4] = 29; e.iso_vals[5] = 1; e.iso_49 = 0;
+    assert(zvp_exp_reading_is_valid(&e));
+}
+
+static void test_auto_exp_still_movie_separate_with_pp_wait(void)
+{
+    reset_mock(false);
+    g_cam.sim_exp = true;
+    g_cam.ap_real_sign = -1; /* Reverse polarity to verify self-learning */
+    g_cam.ss_real_sign = -1;
+    g_cam.movie_mode = false;
+    g_cam.pp = 0;
+    g_cam.ap_idx = 1; /* F2.0 */
+    g_cam.ss_idx = 3; /* 1/100 */
+    g_cam.exp_info.iso_vals[2] = 11; /* ISO 100 */
+
+    zvp_mode_preset_ctx_t ctx;
+    zvp_mode_preset_ops_t ops = make_ops();
+    zvp_mode_preset_init(&ctx, &ops);
+
+    uint64_t t = 100u;
+    zvp_mode_preset_tick(&ctx, t); t += 700u;
+    zvp_mode_preset_tick(&ctx, t);
+    zvp_mode_preset_set_auto_exp(&ctx, true);
+    assert(ctx.exp_cfg.still.valid == 1u);
+    assert(ctx.exp_cfg.still.ap_x100 == 200);
+    assert(ctx.exp_cfg.still.iso_idx == 11);
+
+    /* Switch to Movie (PP7 lifts min ISO to 18) -> Still saved as F2.0, 1/100, ISO 100 */
+    g_cam.movie_mode = true;
+    t += 700u; zvp_mode_preset_tick(&ctx, t);
+    t += 700u; zvp_mode_preset_tick(&ctx, t); /* Auto-PP sets PP7 */
+    t += 1100u; zvp_mode_preset_tick(&ctx, t); /* Settled in Movie */
+    assert(g_cam.pp == 7);
+    assert(g_cam.exp_info.iso_vals[2] == 18); /* S-Log2 min ISO */
+
+    /* User adjusts Movie to F5.6 (idx 5), 1/50 (idx 4), ISO 1250 (22) */
+    g_cam.ap_idx = 5;
+    g_cam.ss_idx = 4;
+    g_cam.exp_info.iso_vals[2] = 22;
+    t += 1100u; zvp_mode_preset_tick(&ctx, t);
+    assert(ctx.exp_cfg.movie.ap_x100 == 560);
+    assert(ctx.exp_cfg.movie.ss_den == 50);
+    assert(ctx.exp_cfg.movie.iso_idx == 22);
+
+    /* Return to Still -> waits for PP OFF, then restores F2.0, 1/100, ISO 100! */
+    g_cam.movie_mode = false;
+    for (int i = 0; i < 20; ++i) {
+        t += 200u;
+        zvp_mode_preset_tick(&ctx, t);
+    }
+    assert(g_cam.pp == 0);
+    assert(g_cam.exp_info.iso_vals[2] == 11);
+    assert(k_mock_ap[g_cam.ap_idx] == 200);
+    assert(k_mock_ss_d[g_cam.ss_idx] == 100);
+    assert(ctx.exp_cfg.ap_step_dir == -1);
+    assert(ctx.exp_cfg.ss_step_dir == -1);
+
+    /* Go back to Movie -> waits for PP7, then restores F5.6, 1/50, ISO 1250! */
+    g_cam.movie_mode = true;
+    for (int i = 0; i < 20; ++i) {
+        t += 200u;
+        zvp_mode_preset_tick(&ctx, t);
+    }
+    assert(g_cam.pp == 7);
+    assert(g_cam.exp_info.iso_vals[2] == 22);
+    assert(k_mock_ap[g_cam.ap_idx] == 560);
+    assert(k_mock_ss_d[g_cam.ss_idx] == 50);
+    assert(ctx.exp_phase == ZVP_EXP_IDLE);
+}
+
+static void test_auto_exp_stall_abort_and_safety_cancel(void)
+{
+    reset_mock(false);
+    g_cam.sim_exp = true;
+    g_cam.ap_real_sign = 1;
+    g_cam.ss_real_sign = 1;
+    g_cam.ap_locked = true; /* Simulate lens hitting aperture stop */
+    g_cam.movie_mode = false;
+    g_cam.pp = 0;
+    g_cam.ap_idx = 3; /* F3.5 */
+    g_cam.ss_idx = 3; /* 1/100 */
+    g_cam.exp_info.iso_vals[2] = 11;
+
+    zvp_mode_preset_ctx_t ctx;
+    zvp_mode_preset_ops_t ops = make_ops();
+    zvp_mode_preset_init(&ctx, &ops);
+
+    zvp_mode_exp_cfg_t cfg;
+    zvp_mode_exp_defaults(&cfg);
+    cfg.enabled = 1u;
+    cfg.still.valid = 1u; cfg.still.ap_x100 = 350; cfg.still.ss_num = 1; cfg.still.ss_den = 100; cfg.still.iso_idx = 11;
+    cfg.movie.valid = 1u; cfg.movie.ap_x100 = 560; cfg.movie.ss_num = 1; cfg.movie.ss_den = 50; cfg.movie.iso_idx = 22;
+    zvp_mode_exp_finalize(&cfg);
+    zvp_mode_preset_load_exp_cfg(&ctx, &cfg);
+
+    uint64_t t = 100u;
+    zvp_mode_preset_tick(&ctx, t);
+    t += 700u; zvp_mode_preset_tick(&ctx, t);
+    g_cam.movie_mode = true;
+    for (int i = 0; i < 20; ++i) {
+        t += 200u;
+        zvp_mode_preset_tick(&ctx, t);
+    }
+    /* Aperture stalled and aborted cleanly after 2 retries, still restored Shutter & ISO! */
+    assert(g_cam.ap_step_calls == ZVP_EXP_MAX_STALL_RETRIES);
+    assert(k_mock_ss_d[g_cam.ss_idx] == 50);
+    assert(g_cam.exp_info.iso_vals[2] == 22);
+    assert(ctx.exp_phase == ZVP_EXP_IDLE);
+
+    /* Recording cancels restore immediately */
+    g_cam.movie_mode = false;
+    t += 600u; zvp_mode_preset_tick(&ctx, t);
+    assert(ctx.exp_phase == ZVP_EXP_WAIT_PP);
+    g_cam.recording = true;
+    t += 200u; zvp_mode_preset_tick(&ctx, t);
+    assert(ctx.exp_phase == ZVP_EXP_IDLE);
+
+    /* on_resume cancels restore immediately */
+    g_cam.recording = false;
+    g_cam.movie_mode = true;
+    t += 600u; zvp_mode_preset_tick(&ctx, t);
+    assert(ctx.exp_phase == ZVP_EXP_WAIT_PP);
+    zvp_mode_preset_on_resume(&ctx);
+    assert(ctx.exp_phase == ZVP_EXP_IDLE);
+}
+
 int main(void)
 {
     test_cfg_crc_roundtrip();
@@ -379,6 +614,9 @@ int main(void)
     test_wider_left_edge_swipe();
     test_playback_and_resume_dirty_flags();
     test_exp_probe_throttled_and_deduped();
+    test_exp_cfg_and_sentinel_reject();
+    test_auto_exp_still_movie_separate_with_pp_wait();
+    test_auto_exp_stall_abort_and_safety_cancel();
     printf("test_zvp_mode_preset: ALL PASSED\n");
     return 0;
 }
