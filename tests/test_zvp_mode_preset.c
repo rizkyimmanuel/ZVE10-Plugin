@@ -37,9 +37,12 @@ typedef struct mock_cam {
     char last_log[224];
 } mock_cam_t;
 
-static const int32_t k_mock_ap[7] = { 140, 200, 280, 350, 400, 560, 800 };
-static const int32_t k_mock_ss_n[7] = { 1, 1, 1, 1, 1, 1, 30 };
-static const int32_t k_mock_ss_d[7] = { 4000, 250, 200, 100, 50, 4, 1 };
+static const int32_t k_mock_ap[16] = {
+    140, 160, 180, 200, 220, 250, 280, 320,
+    350, 400, 450, 500, 560, 630, 710, 800
+};
+static const int32_t k_mock_ss_n[10] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
+static const int32_t k_mock_ss_d[10] = { 500, 400, 320, 250, 200, 160, 125, 100, 80, 4 };
 
 static mock_cam_t g_cam;
 
@@ -132,7 +135,7 @@ static bool mock_step_ap(int delta)
     int move = delta * (g_cam.ap_real_sign ? g_cam.ap_real_sign : 1);
     int next = g_cam.ap_idx + move;
     if (next < 0) next = 0;
-    if (next > 6) next = 6;
+    if (next > 15) next = 15;
     g_cam.ap_idx = next;
     return true;
 }
@@ -143,9 +146,8 @@ static bool mock_step_ss(int delta)
     if (g_cam.ss_locked) return true;
     int move = delta * (g_cam.ss_real_sign ? g_cam.ss_real_sign : 1);
     int next = g_cam.ss_idx + move;
-    int max_idx = g_cam.movie_mode ? 5 : 6;
     if (next < 0) next = 0;
-    if (next > max_idx) next = max_idx;
+    if (next > 9) next = 9;
     g_cam.ss_idx = next;
     return true;
 }
@@ -227,13 +229,13 @@ static void test_auto_pp_still_movie_debounce(void)
     assert(ctx.stable_mode == ZVP_MODE_PRESET_CAM_STILL);
     assert(g_cam.pp_apply_calls == 0);
 
-    /* Switch to Movie -> debounced (600ms) -> auto-restores PP7 */
+    /* Switch to Movie -> debounced (250ms) -> auto-restores PP7 */
     g_cam.movie_mode = true;
     zvp_mode_preset_tick(&ctx, 1300u);
-    assert(g_cam.pp_apply_calls == 0); /* Still within 600ms debounce */
-    zvp_mode_preset_tick(&ctx, 1850u);
+    assert(g_cam.pp_apply_calls == 0); /* Still within 250ms debounce */
+    zvp_mode_preset_tick(&ctx, 1500u);
     assert(g_cam.pp_apply_calls == 0);
-    zvp_mode_preset_tick(&ctx, 2400u);
+    zvp_mode_preset_tick(&ctx, 1600u);
     assert(g_cam.pp_apply_calls == 1);
     assert(g_cam.pp == 7);
 
@@ -485,12 +487,12 @@ static void test_auto_exp_still_movie_separate_with_pp_wait(void)
 {
     reset_mock(false);
     g_cam.sim_exp = true;
-    g_cam.ap_real_sign = -1; /* Reverse polarity to verify self-learning */
+    g_cam.ap_real_sign = 1;  /* Verified FW 2.02 polarity: +1 raises F#, -1 lengthens shutter */
     g_cam.ss_real_sign = -1;
     g_cam.movie_mode = false;
     g_cam.pp = 0;
-    g_cam.ap_idx = 1; /* F2.0 */
-    g_cam.ss_idx = 3; /* 1/100 */
+    g_cam.ap_idx = 3; /* F2.0 */
+    g_cam.ss_idx = 7; /* 1/100 */
     g_cam.exp_info.iso_vals[2] = 11; /* ISO 100 */
 
     zvp_mode_preset_ctx_t ctx;
@@ -498,7 +500,7 @@ static void test_auto_exp_still_movie_separate_with_pp_wait(void)
     zvp_mode_preset_init(&ctx, &ops);
 
     uint64_t t = 100u;
-    zvp_mode_preset_tick(&ctx, t); t += 700u;
+    zvp_mode_preset_tick(&ctx, t); t += 400u;
     zvp_mode_preset_tick(&ctx, t);
     zvp_mode_preset_set_auto_exp(&ctx, true);
     assert(ctx.exp_cfg.still.valid == 1u);
@@ -507,44 +509,43 @@ static void test_auto_exp_still_movie_separate_with_pp_wait(void)
 
     /* Switch to Movie (PP7 lifts min ISO to 18) -> Still saved as F2.0, 1/100, ISO 100 */
     g_cam.movie_mode = true;
-    t += 700u; zvp_mode_preset_tick(&ctx, t);
-    t += 700u; zvp_mode_preset_tick(&ctx, t); /* Auto-PP sets PP7 */
+    t += 400u; zvp_mode_preset_tick(&ctx, t);
+    t += 400u; zvp_mode_preset_tick(&ctx, t); /* Auto-PP sets PP7 */
     t += 1100u; zvp_mode_preset_tick(&ctx, t); /* Settled in Movie */
     assert(g_cam.pp == 7);
     assert(g_cam.exp_info.iso_vals[2] == 18); /* S-Log2 min ISO */
 
-    /* User adjusts Movie to F5.6 (idx 5), 1/50 (idx 4), ISO 1250 (22) */
-    g_cam.ap_idx = 5;
-    g_cam.ss_idx = 4;
+    /* User adjusts Movie to F5.6 (idx 12), 1/250 (idx 3), ISO 1250 (22) */
+    g_cam.ap_idx = 12;
+    g_cam.ss_idx = 3;
     g_cam.exp_info.iso_vals[2] = 22;
     t += 1100u; zvp_mode_preset_tick(&ctx, t);
     assert(ctx.exp_cfg.movie.ap_x100 == 560);
-    assert(ctx.exp_cfg.movie.ss_den == 50);
+    assert(ctx.exp_cfg.movie.ss_den == 250);
     assert(ctx.exp_cfg.movie.iso_idx == 22);
 
-    /* Return to Still -> waits for PP OFF, then restores F2.0, 1/100, ISO 100! */
+    /* Return to Still -> parallel AP/SS burst + PP OFF -> ISO 100! */
     g_cam.movie_mode = false;
-    for (int i = 0; i < 20; ++i) {
-        t += 200u;
+    for (int i = 0; i < 12; ++i) {
+        t += 150u;
         zvp_mode_preset_tick(&ctx, t);
     }
     assert(g_cam.pp == 0);
     assert(g_cam.exp_info.iso_vals[2] == 11);
     assert(k_mock_ap[g_cam.ap_idx] == 200);
     assert(k_mock_ss_d[g_cam.ss_idx] == 100);
-    assert(ctx.exp_cfg.ap_step_dir == -1);
-    assert(ctx.exp_cfg.ss_step_dir == -1);
+    assert(ctx.exp_phase == ZVP_EXP_IDLE);
 
-    /* Go back to Movie -> waits for PP7, then restores F5.6, 1/50, ISO 1250! */
+    /* Go back to Movie -> parallel AP/SS burst + PP7 -> ISO 1250! */
     g_cam.movie_mode = true;
-    for (int i = 0; i < 20; ++i) {
-        t += 200u;
+    for (int i = 0; i < 12; ++i) {
+        t += 150u;
         zvp_mode_preset_tick(&ctx, t);
     }
     assert(g_cam.pp == 7);
     assert(g_cam.exp_info.iso_vals[2] == 22);
     assert(k_mock_ap[g_cam.ap_idx] == 560);
-    assert(k_mock_ss_d[g_cam.ss_idx] == 50);
+    assert(k_mock_ss_d[g_cam.ss_idx] == 250);
     assert(ctx.exp_phase == ZVP_EXP_IDLE);
 }
 
@@ -553,12 +554,12 @@ static void test_auto_exp_stall_abort_and_safety_cancel(void)
     reset_mock(false);
     g_cam.sim_exp = true;
     g_cam.ap_real_sign = 1;
-    g_cam.ss_real_sign = 1;
+    g_cam.ss_real_sign = -1;
     g_cam.ap_locked = true; /* Simulate lens hitting aperture stop */
     g_cam.movie_mode = false;
     g_cam.pp = 0;
-    g_cam.ap_idx = 3; /* F3.5 */
-    g_cam.ss_idx = 3; /* 1/100 */
+    g_cam.ap_idx = 8; /* F3.5 */
+    g_cam.ss_idx = 7; /* 1/100 */
     g_cam.exp_info.iso_vals[2] = 11;
 
     zvp_mode_preset_ctx_t ctx;
@@ -569,28 +570,28 @@ static void test_auto_exp_stall_abort_and_safety_cancel(void)
     zvp_mode_exp_defaults(&cfg);
     cfg.enabled = 1u;
     cfg.still.valid = 1u; cfg.still.ap_x100 = 350; cfg.still.ss_num = 1; cfg.still.ss_den = 100; cfg.still.iso_idx = 11;
-    cfg.movie.valid = 1u; cfg.movie.ap_x100 = 560; cfg.movie.ss_num = 1; cfg.movie.ss_den = 50; cfg.movie.iso_idx = 22;
+    cfg.movie.valid = 1u; cfg.movie.ap_x100 = 560; cfg.movie.ss_num = 1; cfg.movie.ss_den = 250; cfg.movie.iso_idx = 22;
     zvp_mode_exp_finalize(&cfg);
     zvp_mode_preset_load_exp_cfg(&ctx, &cfg);
 
     uint64_t t = 100u;
     zvp_mode_preset_tick(&ctx, t);
-    t += 700u; zvp_mode_preset_tick(&ctx, t);
+    t += 400u; zvp_mode_preset_tick(&ctx, t);
     g_cam.movie_mode = true;
-    for (int i = 0; i < 20; ++i) {
-        t += 200u;
+    for (int i = 0; i < 12; ++i) {
+        t += 150u;
         zvp_mode_preset_tick(&ctx, t);
     }
-    /* Aperture stalled and aborted cleanly after 2 retries, still restored Shutter & ISO! */
-    assert(g_cam.ap_step_calls == ZVP_EXP_MAX_STALL_RETRIES);
-    assert(k_mock_ss_d[g_cam.ss_idx] == 50);
+    /* Aperture burst hit locked stop and aborted cleanly without infinite retries; SS & ISO still restored! */
+    assert(g_cam.ap_step_calls > 0 && g_cam.ap_step_calls <= ZVP_EXP_MAX_BURST_STEPS);
+    assert(k_mock_ss_d[g_cam.ss_idx] == 250);
     assert(g_cam.exp_info.iso_vals[2] == 22);
     assert(ctx.exp_phase == ZVP_EXP_IDLE);
 
     /* Recording cancels restore immediately */
     g_cam.movie_mode = false;
     t += 600u; zvp_mode_preset_tick(&ctx, t);
-    assert(ctx.exp_phase == ZVP_EXP_WAIT_PP);
+    assert(ctx.exp_phase == ZVP_EXP_DEBOUNCE);
     g_cam.recording = true;
     t += 200u; zvp_mode_preset_tick(&ctx, t);
     assert(ctx.exp_phase == ZVP_EXP_IDLE);
@@ -599,7 +600,7 @@ static void test_auto_exp_stall_abort_and_safety_cancel(void)
     g_cam.recording = false;
     g_cam.movie_mode = true;
     t += 600u; zvp_mode_preset_tick(&ctx, t);
-    assert(ctx.exp_phase == ZVP_EXP_WAIT_PP);
+    assert(ctx.exp_phase == ZVP_EXP_DEBOUNCE);
     zvp_mode_preset_on_resume(&ctx);
     assert(ctx.exp_phase == ZVP_EXP_IDLE);
 }

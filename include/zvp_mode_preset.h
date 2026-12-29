@@ -37,18 +37,19 @@ extern "C" {
 #define ZVP_MODE_PRESET_PP_MIN           0
 #define ZVP_MODE_PRESET_PP_MAX           10
 
-#define ZVP_MODE_PRESET_DEBOUNCE_MS      600u
-#define ZVP_MODE_PRESET_RETRY_MS         600u
-#define ZVP_MODE_PRESET_POLL_MS          500u
+#define ZVP_MODE_PRESET_DEBOUNCE_MS      250u
+#define ZVP_MODE_PRESET_RETRY_MS         300u
+#define ZVP_MODE_PRESET_POLL_MS          250u
 #define ZVP_MODE_PRESET_MOVIE_POLL_MS    1500u
 #define ZVP_EXP_PROBE_POLL_MS            1000u
-#define ZVP_EXP_STEP_INTERVAL_MS         120u
-#define ZVP_EXP_ISO_SETTLE_MS            180u
-#define ZVP_EXP_WAIT_PP_MAX_MS           4500u
-#define ZVP_EXP_MAX_AP_STEPS             18u
-#define ZVP_EXP_MAX_SS_STEPS             24u
-#define ZVP_EXP_MAX_STALL_RETRIES        2u
+#define ZVP_EXP_BURST_SETTLE_MS          420u
+#define ZVP_EXP_ISO_SETTLE_MS            250u
+#define ZVP_EXP_WAIT_PP_MAX_MS           3500u
+#define ZVP_EXP_MAX_BURST_STEPS          16
+#define ZVP_EXP_MAX_TRIM_ROUNDS          2u
 #define ZVP_EXP_MAX_ISO_RETRIES          2u
+#define ZVP_EXP_DEFAULT_AP_DIR           1   /* Verified FW 2.02: +1 raises F# */
+#define ZVP_EXP_DEFAULT_SS_DIR           (-1) /* Verified FW 2.02: -1 lengthens shutter */
 #define ZVP_EXP_MODE_MANUAL              4
 #define ZVP_MODE_PRESET_MAX_RETRIES      3u
 
@@ -129,11 +130,10 @@ typedef struct zvp_mode_exp_cfg {
 } zvp_mode_exp_cfg_t;
 
 typedef enum zvp_exp_restore_phase {
-    ZVP_EXP_IDLE    = 0,
-    ZVP_EXP_WAIT_PP = 1,
-    ZVP_EXP_SET_ISO = 2,
-    ZVP_EXP_STEP_AP = 3,
-    ZVP_EXP_STEP_SS = 4
+    ZVP_EXP_IDLE         = 0,
+    ZVP_EXP_DEBOUNCE     = 1,
+    ZVP_EXP_SETTLE_BURST = 2,
+    ZVP_EXP_WAIT_ISO     = 3
 } zvp_exp_restore_phase_t;
 
 typedef struct zvp_exp_telemetry {
@@ -221,15 +221,18 @@ typedef struct zvp_mode_preset_ctx {
     zvp_exp_slot_t          exp_target;
     uint64_t                exp_next_try_ms;
     uint64_t                exp_wait_deadline_ms;
+    uint64_t                exp_iso_next_ms;
     uint8_t                 exp_iso_retries;
-    uint8_t                 exp_steps;
-    uint8_t                 exp_stall_retries;
-    bool                    exp_step_awaiting;
-    int8_t                  exp_pending_delta;
+    uint8_t                 exp_iso_done;
+    uint8_t                 exp_ap_trim_rounds;
+    uint8_t                 exp_ss_trim_rounds;
+    uint8_t                 exp_ap_done;
+    uint8_t                 exp_ss_done;
+    int8_t                  exp_ap_last_delta;
+    int8_t                  exp_ss_last_delta;
     int32_t                 exp_prev_ap;
     int32_t                 exp_prev_ss_num;
     int32_t                 exp_prev_ss_den;
-    int32_t                 exp_prev_cmp;
 
     char                    notice_text[40];
     uint64_t                notice_until_ms;
