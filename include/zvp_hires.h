@@ -301,6 +301,18 @@ static inline bool zvp_hires_trial_should_downgrade(uint8_t trial_flag,
            (hires_mode != (uint8_t)ZVP_HIRES_MODE_OFF || og_mode != 0u);
 }
 
+/**
+ * @brief 判断指定的高采/OpenGate 组合是否会改写全局传感器/IMOLA/SSYC/面板比例
+ *        位点（在拍照模式、回放或非录像管线下继续保留会引发花屏/卡死/硬复位）。
+ *        纯编码器码率档位（4.9K->4K 150M/200M、HD 8bit 420 与 50/60p 100M）仅修改
+ *        XAVC S 码率表，不影响拍照管线，返回 false。
+ */
+static inline bool zvp_hires_is_photo_sensitive(uint8_t hires_mode, uint8_t og_mode)
+{
+    return (og_mode != 0u) ||
+           zvp_hires_needs_1080p_container((zvp_hires_mode_t)hires_mode);
+}
+
 #ifdef __cplusplus
 }
 #endif

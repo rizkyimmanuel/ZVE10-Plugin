@@ -203,14 +203,20 @@ bool zvp_mode_exp_validate(const zvp_mode_exp_cfg_t *cfg, size_t read_len)
     return cfg->crc32 == expect;
 }
 
-bool zvp_exp_reading_is_valid(const zvp_exp_telemetry_t *exp)
+static bool exp_ap_is_valid(const zvp_exp_telemetry_t *exp)
 {
     if (!exp) return false;
-    if (exp->exp_mode != ZVP_EXP_MODE_MANUAL) return false;
     if ((exp->ap_mask & 0x7u) != 0x7u) return false;
     if (exp->ap_vals[0] <= 0 || exp->ap_vals[1] <= 0 || exp->ap_vals[2] <= exp->ap_vals[1]) {
         return false;
     }
+    return true;
+}
+
+static bool exp_core_is_valid(const zvp_exp_telemetry_t *exp)
+{
+    if (!exp) return false;
+    if (exp->exp_mode != ZVP_EXP_MODE_MANUAL) return false;
     if ((exp->ss_mask & 0x3fu) != 0x3fu) return false;
     for (int i = 0; i < 6; ++i) {
         if (exp->ss_vals[i] <= 0) return false;
@@ -228,11 +234,18 @@ bool zvp_exp_reading_is_valid(const zvp_exp_telemetry_t *exp)
     return true;
 }
 
+bool zvp_exp_reading_is_valid(const zvp_exp_telemetry_t *exp)
+{
+    return exp_core_is_valid(exp) && exp_ap_is_valid(exp);
+}
+
 static void exp_capture_slot(zvp_exp_slot_t *slot, const zvp_exp_telemetry_t *exp)
 {
-    if (!slot || !exp || !zvp_exp_reading_is_valid(exp)) return;
+    if (!slot || !exp || !exp_core_is_valid(exp)) return;
     slot->valid = 1u;
-    slot->ap_x100 = exp->ap_vals[0];
+    if (exp_ap_is_valid(exp)) {
+        slot->ap_x100 = exp->ap_vals[0];
+    }
     slot->ss_num = exp->ss_vals[0];
     slot->ss_den = exp->ss_vals[1];
     slot->iso_idx = exp->iso_vals[2];
@@ -560,23 +573,26 @@ static void exp_try_iso(zvp_mode_preset_ctx_t *ctx, const zvp_exp_telemetry_t *e
 }
 
 static void exp_step_restore(zvp_mode_preset_ctx_t *ctx, const zvp_exp_telemetry_t *exp,
-                             bool exp_valid, uint64_t now_ms)
+                             bool core_valid, uint64_t now_ms)
 {
     if (!ctx->exp_cfg.enabled) {
         exp_cancel(ctx);
         return;
     }
-    if (!exp_valid) {
+    if (!core_valid) {
         if (ctx->exp_phase != ZVP_EXP_DEBOUNCE) {
             exp_cancel(ctx);
         }
         return;
     }
 
+    bool ap_ok = exp_ap_is_valid(exp) && ctx->exp_target.ap_x100 > 0;
     int32_t target_ap = ctx->exp_target.ap_x100;
-    if (target_ap < exp->ap_vals[1]) target_ap = exp->ap_vals[1];
-    if (target_ap > exp->ap_vals[2]) target_ap = exp->ap_vals[2];
     int32_t cur_ap = exp->ap_vals[0];
+    if (ap_ok) {
+        if (target_ap < exp->ap_vals[1]) target_ap = exp->ap_vals[1];
+        if (target_ap > exp->ap_vals[2]) target_ap = exp->ap_vals[2];
+    }
 
     int32_t tn = ctx->exp_target.ss_num;
     int32_t td = ctx->exp_target.ss_den;
@@ -598,7 +614,7 @@ static void exp_step_restore(zvp_mode_preset_ctx_t *ctx, const zvp_exp_telemetry
         if (now_ms < ctx->exp_next_try_ms) {
             return;
         }
-        bool ap_sent = exp_fire_ap_burst(ctx, cur_ap, target_ap);
+        bool ap_sent = ap_ok ? exp_fire_ap_burst(ctx, cur_ap, target_ap) : false;
         bool ss_sent = exp_fire_ss_burst(ctx, cn, cd, tn, td);
         if (!ap_sent) ctx->exp_ap_done = 1u;
         if (!ss_sent) ctx->exp_ss_done = 1u;
@@ -621,7 +637,9 @@ static void exp_step_restore(zvp_mode_preset_ctx_t *ctx, const zvp_exp_telemetry
         }
         bool re_sent = false;
         if (!ctx->exp_ap_done) {
-            if (cur_ap == target_ap) {
+            if (!ap_ok) {
+                ctx->exp_ap_done = 1u;
+            } else if (cur_ap == target_ap) {
                 mp_logf(ctx, "[mode_exp] AP ok=%d", (int)cur_ap);
                 ctx->exp_ap_done = 1u;
             } else if (cur_ap == ctx->exp_prev_ap) {
@@ -761,7 +779,7 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
                 zvp_mode_preset_finalize(&ctx->cfg);
             }
             /* Save user's last valid M exposure of the mode we are leaving (never mid-restore). */
-            if (ctx->exp_phase == ZVP_EXP_IDLE && zvp_exp_reading_is_valid(&ctx->exp_last)) {
+            if (ctx->exp_phase == ZVP_EXP_IDLE && exp_core_is_valid(&ctx->exp_last)) {
                 bool saved_slot = false;
                 if (prev == ZVP_MODE_PRESET_CAM_MOVIE) {
                     exp_capture_slot(&ctx->exp_cfg.movie, &ctx->exp_last);
@@ -883,7 +901,7 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
         zvp_exp_telemetry_t exp;
         memset(&exp, 0, sizeof(exp));
         if (ctx->ops.read_exp(&exp)) {
-            bool exp_valid = zvp_exp_reading_is_valid(&exp);
+            bool core_valid = exp_core_is_valid(&exp);
             if (!ctx->exp_logged || memcmp(&ctx->exp_last, &exp, sizeof(exp)) != 0) {
                 ctx->exp_last = exp;
                 ctx->exp_logged = true;
@@ -921,7 +939,7 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
                         (int)exp.lens_type, (int)exp.lens_ring);
             }
             /* Track live manual changes only when fully settled (never during PP switch or restore). */
-            if (exp_valid && ctx->exp_phase == ZVP_EXP_IDLE && !ctx->pp_switch_pending &&
+            if (core_valid && ctx->exp_phase == ZVP_EXP_IDLE && !ctx->pp_switch_pending &&
                 ctx->observed_mode != ZVP_MODE_PRESET_CAM_UNKNOWN &&
                 ctx->stable_mode == ctx->observed_mode) {
                 if (ctx->stable_mode == ZVP_MODE_PRESET_CAM_MOVIE) {
@@ -931,7 +949,7 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
                 }
             }
             if (ctx->exp_phase != ZVP_EXP_IDLE) {
-                exp_step_restore(ctx, &exp, exp_valid, now_ms);
+                exp_step_restore(ctx, &exp, core_valid, now_ms);
             }
         }
     }

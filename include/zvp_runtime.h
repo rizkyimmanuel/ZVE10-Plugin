@@ -124,6 +124,8 @@ int zvp_bridge_restore_movie_rec_snapshot(void);
 int zvp_bridge_movie_rec_recover_boot(void);
 /* 巡检当前机身原厂录像规格是否与已启用的 hires/OpenGate 不兼容：1=明确不兼容，0=兼容或无法判断 */
 int zvp_bridge_movie_spec_incompatible(uint8_t hires_mode, uint8_t og_mode);
+/* 查询当前是否明确处于拍照/非录像拍摄态（录像中恒返回 false，避免运行中误撤位点） */
+bool zvp_bridge_is_photo_or_non_movie(bool *out_known);
 /* 用户手动改回原厂 4K/HD 后紧急退出 OpenGate 时丢弃旧快照，避免下次开机把用户选择还原掉 */
 void zvp_bridge_drop_movie_rec_snapshot(void);
 int zvp_bridge_init_opengate_ops(zvp_opengate_platform_ops_t *out_ops);
@@ -498,6 +500,12 @@ typedef struct zvp_runtime {
     /* 高采 / OpenGate 试运行熔断标志：写入高风险位点前落盘，稳定 10s 或正常关机后清除 (Issue #47) */
     bool     hires_trial_armed;
     uint64_t hires_trial_armed_ms;
+    /* 拍照模式自动挂起保护：OpenGate / 4:2:2 仅在录像态挂载硬件位点，切到拍照模式自动回退原厂 */
+    bool                hires_photo_suspended;
+    zvp_hires_mode_t    hires_suspended_mode;
+    zvp_opengate_mode_t og_suspended_mode;
+    uint64_t            hires_movie_ready_since_ms;
+    uint8_t             hires_photo_seen_streak;
 #endif
 #if ZVP_FEAT_SAFETY_SHUTTER
     zvp_safety_shutter_ctx_t safety;
@@ -656,6 +664,7 @@ void zvp_runtime_save_mode_exp(void);
 #if ZVP_FEAT_HIRES
 void zvp_runtime_arm_hires_trial(uint64_t now_ms);
 void zvp_runtime_clear_hires_trial(const char *reason);
+void zvp_runtime_suspend_hires_on_power(void);
 #endif
 int  zvp_runtime_full_reset_cb(void *user_data);
 int  zvp_runtime_sync_zoom_backup(void);

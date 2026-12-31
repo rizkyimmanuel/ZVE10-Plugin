@@ -66,6 +66,7 @@ static struct {
     zvp_fn_wrap_util_dtor_t         wrap_dtor;
     zvp_fn_wrap_util_is_rec_t       is_rec;
     zvp_fn_is_pb_open_t             is_pb_open;
+    zvp_fn_is_pb_open_t             is_movie_mode;
     zvp_fn_tree_get_inst_t          tree_inst;
     zvp_fn_tree_is_mr_t             tree_is_mr;
     zvp_fn_tree_still_rec_t         tree_still_rec;
@@ -83,6 +84,8 @@ static void sony_ensure_extra_syms(void)
         "_ZN13viewManagerIf19requestModelExecuteEimP9ParamList", "/usr/lib/libObj.so");
     s_sony_syms.is_pb_open = (zvp_fn_is_pb_open_t)zvp_hal_find_sym(
         "_ZN18WrapperSettingUtil14isPlaybackOpenEv", "/usr/lib/viewUnified2.so");
+    s_sony_syms.is_movie_mode = (zvp_fn_is_pb_open_t)zvp_hal_find_sym(
+        "_ZN27CmnForUseMultipleViewStatus18getMovieModeStatusEv", "/usr/lib/viewUnified2.so");
     s_sony_syms.tree_inst = (zvp_fn_tree_get_inst_t)zvp_hal_find_sym(
         "_ZN17CmnModelAndTreeId11getInstanceEv", "/usr/lib/viewUnified2.so");
     s_sony_syms.tree_is_mr = (zvp_fn_tree_is_mr_t)zvp_hal_find_sym(
@@ -700,6 +703,33 @@ bool zvp_hal_is_playback_open(void)
 #else
     (void)zvp_hal_sony_ensure_syms();
     return (s_sony_syms.is_pb_open != NULL) ? (s_sony_syms.is_pb_open() != 0) : false;
+#endif
+}
+
+bool zvp_hal_is_movie_mode(bool *out_known)
+{
+#if defined(ZVP_HOST_TEST)
+    if (out_known) {
+        *out_known = false;
+    }
+    return false;
+#else
+    (void)zvp_hal_sony_ensure_syms();
+    sony_ensure_extra_syms();
+    if (!s_sony_syms.is_movie_mode) {
+        s_sony_syms.is_movie_mode = (zvp_fn_is_pb_open_t)zvp_hal_find_sym(
+            "_ZN27CmnForUseMultipleViewStatus18getMovieModeStatusEv", "/usr/lib/viewUnified2.so");
+    }
+    if (!s_sony_syms.is_movie_mode) {
+        if (out_known) {
+            *out_known = false;
+        }
+        return false;
+    }
+    if (out_known) {
+        *out_known = true;
+    }
+    return s_sony_syms.is_movie_mode() != 0;
 #endif
 }
 

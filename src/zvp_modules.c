@@ -186,6 +186,11 @@ static int mod_hires_reset_factory(zvp_runtime_t *rt)
 {
     int rc = zvp_hires_shutdown(&rt->hires);
     zvp_hires_uninstall_writer_hook(&rt->hires);
+    rt->hires_photo_suspended = false;
+    rt->hires_suspended_mode = ZVP_HIRES_MODE_OFF;
+    rt->og_suspended_mode = ZVP_OPENGATE_MODE_OFF;
+    rt->hires_movie_ready_since_ms = 0u;
+    rt->hires_photo_seen_streak = 0u;
     return rc;
 }
 
@@ -193,6 +198,11 @@ static void mod_hires_shutdown(zvp_runtime_t *rt)
 {
     (void)zvp_hires_shutdown(&rt->hires);
     zvp_hires_uninstall_writer_hook(&rt->hires);
+    rt->hires_photo_suspended = false;
+    rt->hires_suspended_mode = ZVP_HIRES_MODE_OFF;
+    rt->og_suspended_mode = ZVP_OPENGATE_MODE_OFF;
+    rt->hires_movie_ready_since_ms = 0u;
+    rt->hires_photo_seen_streak = 0u;
 }
 
 static bool mod_hires_tick(zvp_runtime_t *rt, uint64_t now_ms,
@@ -208,7 +218,9 @@ static bool mod_hires_tick(zvp_runtime_t *rt, uint64_t now_ms,
     }
     bool active = (rt->hires.mode != ZVP_HIRES_MODE_OFF) ||
                   (rt->opengate.mode != ZVP_OPENGATE_MODE_OFF);
-    if (!active) {
+    if (!active && !rt->hires_photo_suspended) {
+        rt->hires_photo_seen_streak = 0u;
+        rt->hires_movie_ready_since_ms = 0u;
         return false;
     }
     static uint64_t s_last_guard_ms = 0u;
@@ -217,6 +229,105 @@ static bool mod_hires_tick(zvp_runtime_t *rt, uint64_t now_ms,
         return false;
     }
     s_last_guard_ms = now_ms;
+
+    bool mv_known = false;
+    bool in_photo = zvp_bridge_is_photo_or_non_movie(&mv_known);
+
+    if (active && zvp_hires_is_photo_sensitive((uint8_t)rt->hires.mode,
+                                               (uint8_t)rt->opengate.mode)) {
+        if (mv_known && in_photo) {
+            if (rt->hires_photo_seen_streak < 255u) {
+                rt->hires_photo_seen_streak++;
+            }
+            if (rt->hires_photo_seen_streak < 2u) {
+                return false;
+            }
+            zvp_hires_mode_t prev_hr = rt->hires.mode;
+            zvp_opengate_mode_t prev_og = rt->opengate.mode;
+            int orc = zvp_opengate_set_mode(&rt->opengate, ZVP_OPENGATE_MODE_OFF);
+            int hrc = zvp_hires_set_mode(&rt->hires, ZVP_HIRES_MODE_OFF);
+            (void)zvp_bridge_restore_movie_rec_snapshot();
+            rt->hires_photo_suspended = true;
+            rt->hires_suspended_mode = prev_hr;
+            rt->og_suspended_mode = prev_og;
+            rt->hires_movie_ready_since_ms = 0u;
+            rt->hires_photo_seen_streak = 0u;
+            rt->hires_trial_armed = false;
+            rt->hires_trial_armed_ms = 0u;
+            zvp_runtime_save_prefs();
+            zvp_logf("[hires] still/photo mode -> hardware suspended (hr_rc=%d og_rc=%d saved hires=%u og=%u)",
+                     hrc, orc, (unsigned)prev_hr, (unsigned)prev_og);
+            if (out_need_ui_refresh) *out_need_ui_refresh = true;
+            if (out_need_overlay_sync) *out_need_overlay_sync = true;
+            return false;
+        }
+        rt->hires_photo_seen_streak = 0u;
+    }
+
+    if (rt->hires_photo_suspended) {
+        if (!mv_known || in_photo || zvp_hal_is_playback_open() || zvp_hal_is_movie_recording()) {
+            rt->hires_movie_ready_since_ms = 0u;
+            return false;
+        }
+        if (rt->hires_movie_ready_since_ms == 0u || now_ms < rt->hires_movie_ready_since_ms) {
+            rt->hires_movie_ready_since_ms = now_ms;
+            return false;
+        }
+        if ((now_ms - rt->hires_movie_ready_since_ms) < 300u) {
+            return false;
+        }
+        zvp_hires_mode_t want_hr = rt->hires_suspended_mode;
+        zvp_opengate_mode_t want_og = rt->og_suspended_mode;
+        if (want_og != ZVP_OPENGATE_MODE_OFF) {
+            zvp_movie_spec_t want_spec = zvp_hires_required_movie_spec((uint8_t)want_hr,
+                                                                       (uint8_t)want_og);
+            int mrc = zvp_bridge_sync_movie_rec_preset(want_spec);
+            rt->movie_sync_rc = mrc;
+            if (mrc != 0) {
+                rt->hires_photo_suspended = false;
+                rt->hires_suspended_mode = ZVP_HIRES_MODE_OFF;
+                rt->og_suspended_mode = ZVP_OPENGATE_MODE_OFF;
+                rt->hires_movie_ready_since_ms = 0u;
+                zvp_runtime_save_prefs();
+                zvp_logf("[opengate] movie resume skipped: HD sync rc=%d (hires=%u og=%u -> OFF)",
+                         mrc, (unsigned)want_hr, (unsigned)want_og);
+                if (out_need_ui_refresh) *out_need_ui_refresh = true;
+                if (out_need_overlay_sync) *out_need_overlay_sync = true;
+                return false;
+            }
+        } else if (want_hr > ZVP_HIRES_MODE_OFF) {
+            zvp_movie_spec_t want_spec = zvp_hires_required_movie_spec((uint8_t)want_hr,
+                                                                       ZVP_OPENGATE_MODE_OFF);
+            rt->movie_sync_rc = zvp_bridge_sync_movie_rec_preset(want_spec);
+        }
+
+        int hrc = (want_hr > ZVP_HIRES_MODE_OFF) ? zvp_hires_set_mode(&rt->hires, want_hr) : 0;
+        int orc = (hrc == 0 && want_og != ZVP_OPENGATE_MODE_OFF)
+                      ? zvp_opengate_set_mode(&rt->opengate, want_og)
+                      : 0;
+        rt->hires_photo_suspended = false;
+        rt->hires_suspended_mode = ZVP_HIRES_MODE_OFF;
+        rt->og_suspended_mode = ZVP_OPENGATE_MODE_OFF;
+        rt->hires_movie_ready_since_ms = 0u;
+        if (hrc != 0 || orc != 0) {
+            (void)zvp_opengate_set_mode(&rt->opengate, ZVP_OPENGATE_MODE_OFF);
+            (void)zvp_hires_set_mode(&rt->hires, ZVP_HIRES_MODE_OFF);
+            rt->hires_trial_armed = false;
+            rt->hires_trial_armed_ms = 0u;
+            zvp_runtime_save_prefs();
+            zvp_logf("[hires] movie resume failed (hr_rc=%d og_rc=%d) -> OFF", hrc, orc);
+        } else {
+            if (rt->hires.mode != ZVP_HIRES_MODE_OFF ||
+                rt->opengate.mode != ZVP_OPENGATE_MODE_OFF) {
+                zvp_runtime_arm_hires_trial(now_ms);
+            }
+            zvp_logf("[hires] movie mode resumed -> hires=%u og=%u",
+                     (unsigned)rt->hires.mode, (unsigned)rt->opengate.mode);
+        }
+        if (out_need_ui_refresh) *out_need_ui_refresh = true;
+        if (out_need_overlay_sync) *out_need_overlay_sync = true;
+        return false;
+    }
 
     int inc = zvp_bridge_movie_spec_incompatible((uint8_t)rt->hires.mode,
                                                  (uint8_t)rt->opengate.mode);

@@ -813,8 +813,10 @@ void zvp_runtime_save_prefs(void)
     memset(cfg.zoom_bk_v2_reserved, 0, sizeof(cfg.zoom_bk_v2_reserved));
 #endif
 #if ZVP_FEAT_HIRES
-    cfg.hires_mode = (uint8_t)g_rt.hires.mode;
-    cfg.opengate_mode = (uint8_t)g_rt.opengate.mode;
+    cfg.hires_mode = (uint8_t)(g_rt.hires_photo_suspended ? g_rt.hires_suspended_mode
+                                                          : g_rt.hires.mode);
+    cfg.opengate_mode = (uint8_t)(g_rt.hires_photo_suspended ? g_rt.og_suspended_mode
+                                                             : g_rt.opengate.mode);
     cfg.hires_reserved[0] = g_rt.hires_trial_armed ? ZVP_HIRES_TRIAL_FLAG_PENDING : 0u;
     cfg.hires_reserved[1] = 0u;
 #endif
@@ -913,6 +915,35 @@ void zvp_runtime_clear_hires_trial(const char *reason)
     g_rt.hires_trial_armed_ms = 0u;
     zvp_runtime_save_prefs();
     zvp_logf("[hires] trial guard cleared (%s)", reason ? reason : "?");
+}
+
+void zvp_runtime_suspend_hires_on_power(void)
+{
+#if !defined(ZVP_HOST_TEST)
+    if (!g_rt.plugin_active || !g_rt.boot_evaluated) {
+        return;
+    }
+    if (!zvp_hires_is_photo_sensitive((uint8_t)g_rt.hires.mode,
+                                      (uint8_t)g_rt.opengate.mode)) {
+        return;
+    }
+    zvp_hires_mode_t prev_hr = g_rt.hires.mode;
+    zvp_opengate_mode_t prev_og = g_rt.opengate.mode;
+    int orc = zvp_opengate_set_mode(&g_rt.opengate, ZVP_OPENGATE_MODE_OFF);
+    int hrc = zvp_hires_set_mode(&g_rt.hires, ZVP_HIRES_MODE_OFF);
+    if (!zvp_hal_is_movie_recording()) {
+        (void)zvp_bridge_restore_movie_rec_snapshot();
+    }
+    g_rt.hires_photo_suspended = true;
+    g_rt.hires_suspended_mode = prev_hr;
+    g_rt.og_suspended_mode = prev_og;
+    g_rt.hires_movie_ready_since_ms = 0u;
+    g_rt.hires_photo_seen_streak = 0u;
+    g_rt.hires_trial_armed = false;
+    g_rt.hires_trial_armed_ms = 0u;
+    zvp_logf("[hires] power quiesce -> hardware restored (hr_rc=%d og_rc=%d saved hires=%u og=%u)",
+             hrc, orc, (unsigned)prev_hr, (unsigned)prev_og);
+#endif
 }
 #endif
 
@@ -1590,7 +1621,25 @@ static void load_prefs_and_apply(void)
         zvp_opengate_mode_t og_mode = zvp_opengate_sanitize_mode(cfg.opengate_mode);
         bool want_og = (og_mode != ZVP_OPENGATE_MODE_OFF);
         bool og_restore_blocked = false;
-        if (want_og) {
+        bool photo_known = false;
+        bool boot_in_photo = zvp_hires_is_photo_sensitive(want_hires ? cfg.hires_mode : 0u,
+                                                          want_og ? (uint8_t)og_mode : 0u) &&
+                             zvp_bridge_is_photo_or_non_movie(&photo_known) &&
+                             photo_known;
+        if (boot_in_photo) {
+            g_rt.hires_photo_suspended = true;
+            g_rt.hires_suspended_mode = want_hires ? (zvp_hires_mode_t)cfg.hires_mode : ZVP_HIRES_MODE_OFF;
+            g_rt.og_suspended_mode = want_og ? og_mode : ZVP_OPENGATE_MODE_OFF;
+            g_rt.hires.mode = ZVP_HIRES_MODE_OFF;
+            g_rt.opengate.mode = ZVP_OPENGATE_MODE_OFF;
+            g_rt.hires_trial_armed = false;
+            g_rt.hires_trial_armed_ms = 0u;
+            want_hires = false;
+            want_og = false;
+            zvp_logf("[hires] boot in still/photo mode -> deferred hires=%u og=%u until movie mode",
+                     (unsigned)g_rt.hires_suspended_mode,
+                     (unsigned)g_rt.og_suspended_mode);
+        } else if (want_og) {
             /* #175/#181：恢复 OpenGate 前先把机身原厂录像规格切到 HD，
              * 避免上次硬复位/手动改回 4K 后在 4K 管线上直接套用 OpenGate 位点。 */
             zvp_movie_spec_t want_spec = zvp_hires_required_movie_spec(cfg.hires_mode,
@@ -1624,7 +1673,7 @@ static void load_prefs_and_apply(void)
             int ogrc = zvp_opengate_set_mode(&g_rt.opengate, og_mode);
             zvp_logf("[opengate] restore prefs -> mode=%u rc=%d msg=%s",
                      (unsigned)og_mode, ogrc, g_rt.opengate.status_msg);
-        } else if (!og_restore_blocked && cfg.opengate_mode != (uint8_t)ZVP_OPENGATE_MODE_OFF) {
+        } else if (!boot_in_photo && !og_restore_blocked && cfg.opengate_mode != (uint8_t)ZVP_OPENGATE_MODE_OFF) {
             g_rt.opengate.mode = ZVP_OPENGATE_MODE_OFF;
             zvp_logf("[opengate] legacy/invalid prefs mode=%u -> reset to OFF",
                      (unsigned)cfg.opengate_mode);
@@ -5054,6 +5103,9 @@ static void notify_power_suspend_state(bool entering)
         return;
     }
     if (entering) {
+#if ZVP_FEAT_HIRES
+        zvp_runtime_suspend_hires_on_power();
+#endif
 #if ZVP_FEAT_LUT
         /* 休眠/关机前立即把色彩 SHM 切到 BYPASS 并归还原厂 EC 目录，避免 RTOS 色彩 thunk 在管线拆除窗口继续改写参数 (#192) */
         zvp_lut_power_quiesce(&g_rt.lut);

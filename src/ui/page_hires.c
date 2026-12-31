@@ -301,8 +301,13 @@ static void trigger_hires_disable_all(zvp_runtime_t *rt, const char *src)
 {
     if (!rt) return;
     s_img.status_override[0] = '\0';
+    rt->hires_photo_suspended = false;
+    rt->hires_suspended_mode = ZVP_HIRES_MODE_OFF;
+    rt->og_suspended_mode = ZVP_OPENGATE_MODE_OFF;
+    rt->hires_movie_ready_since_ms = 0u;
+    rt->hires_photo_seen_streak = 0u;
     zvp_hires_set_mode(&rt->hires, ZVP_HIRES_MODE_OFF);
-    if (hires_binning_active(rt)) {
+    if (rt->opengate.mode != ZVP_OPENGATE_MODE_OFF) {
         zvp_opengate_set_mode(&rt->opengate, ZVP_OPENGATE_MODE_OFF);
     }
     ui_sync_camera_movie_spec(rt);
@@ -317,6 +322,44 @@ static void trigger_hires_disable_all(zvp_runtime_t *rt, const char *src)
 static void trigger_hires_select_mode(zvp_runtime_t *rt, zvp_hires_mode_t mode, const char *src)
 {
     if (!rt || (uint32_t)mode >= ZVP_HIRES_MODE_COUNT) return;
+    bool photo_known = false;
+    bool in_photo = zvp_bridge_is_photo_or_non_movie(&photo_known);
+    if (photo_known && in_photo && zvp_hires_is_photo_sensitive((uint8_t)mode, 0u)) {
+        if (rt->hires.mode > ZVP_HIRES_MODE_OFF) {
+            (void)zvp_hires_set_mode(&rt->hires, ZVP_HIRES_MODE_OFF);
+        }
+        if (rt->opengate.mode != ZVP_OPENGATE_MODE_OFF) {
+            (void)zvp_opengate_set_mode(&rt->opengate, ZVP_OPENGATE_MODE_OFF);
+        }
+        rt->hires_photo_suspended = true;
+        rt->hires_suspended_mode = mode;
+        rt->og_suspended_mode = ZVP_OPENGATE_MODE_OFF;
+        rt->hires_movie_ready_since_ms = 0u;
+        rt->hires_photo_seen_streak = 0u;
+        rt->hires_trial_armed = false;
+        rt->hires_trial_armed_ms = 0u;
+        zvp_runtime_save_prefs();
+        snprintf(s_img.status_override, sizeof(s_img.status_override), "%s",
+                 ZVP_TR("当前拍照模式已暂停 · 切回录像自动生效",
+                        "Photo mode: staged, auto-activates in Movie mode",
+                        "Che do chup: tam hoan · tu bat khi quay",
+                        "静止画のため待機中 ・ 動画切替で有効化",
+                        "โหมดภาพนิ่ง: รอทำงานอัตโนมัติในโหมดวิดีโอ",
+                        "Mode foto: dijeda, aktif otomatis di Video",
+                        "目前拍照模式已暫停 · 切回錄影自動生效"));
+        zvp_logf("[hires] select(%s) in still/photo mode -> staged hires=%u",
+                 src ? src : "?", (unsigned)mode);
+        zvp_ui_refresh(&rt->ui);
+        return;
+    }
+
+    s_img.status_override[0] = '\0';
+    rt->hires_photo_suspended = false;
+    rt->hires_suspended_mode = ZVP_HIRES_MODE_OFF;
+    rt->og_suspended_mode = ZVP_OPENGATE_MODE_OFF;
+    rt->hires_movie_ready_since_ms = 0u;
+    rt->hires_photo_seen_streak = 0u;
+
     zvp_hires_mode_t prev_hr = rt->hires.mode;
     zvp_opengate_mode_t prev_og = rt->opengate.mode;
     zvp_movie_spec_t want_spec = zvp_hires_required_movie_spec((uint8_t)mode,
@@ -377,11 +420,49 @@ static void trigger_binning_combo_apply(zvp_runtime_t *rt, uint8_t fps,
                                         zvp_hires_mode_t target_hd, const char *src)
 {
     if (!rt || (uint32_t)target_hd >= ZVP_HIRES_MODE_COUNT) return;
-    zvp_hires_mode_t prev_hr = rt->hires.mode;
-    zvp_opengate_mode_t prev_og = rt->opengate.mode;
     zvp_opengate_mode_t og_target = (fps == 0u)
                                         ? ZVP_OPENGATE_MODE_OG32_24P
                                         : ZVP_OPENGATE_MODE_OG32_30P;
+    bool photo_known = false;
+    bool in_photo = zvp_bridge_is_photo_or_non_movie(&photo_known);
+    if (photo_known && in_photo) {
+        if (rt->hires.mode > ZVP_HIRES_MODE_OFF) {
+            (void)zvp_hires_set_mode(&rt->hires, ZVP_HIRES_MODE_OFF);
+        }
+        if (rt->opengate.mode != ZVP_OPENGATE_MODE_OFF) {
+            (void)zvp_opengate_set_mode(&rt->opengate, ZVP_OPENGATE_MODE_OFF);
+        }
+        rt->hires_photo_suspended = true;
+        rt->hires_suspended_mode = target_hd;
+        rt->og_suspended_mode = og_target;
+        rt->hires_movie_ready_since_ms = 0u;
+        rt->hires_photo_seen_streak = 0u;
+        rt->hires_trial_armed = false;
+        rt->hires_trial_armed_ms = 0u;
+        zvp_runtime_save_prefs();
+        snprintf(s_img.status_override, sizeof(s_img.status_override), "%s",
+                 ZVP_TR("当前拍照模式已暂停 OpenGate · 切回录像自动生效",
+                        "Photo mode: OpenGate staged, auto-activates in Movie mode",
+                        "Che do chup: tam hoan OpenGate · tu bat khi quay",
+                        "静止画のため OpenGate 待機中 ・ 動画切替で有効化",
+                        "โหมดภาพนิ่ง: รอเปิด OpenGate อัตโนมัติในโหมดวิดีโอ",
+                        "Mode foto: OpenGate dijeda, aktif otomatis di Video",
+                        "目前拍照模式已暫停 OpenGate · 切回錄影自動生效"));
+        zvp_logf("[opengate] select(%s) in still/photo mode -> staged og=%u hires=%u",
+                 src ? src : "?", (unsigned)og_target, (unsigned)target_hd);
+        zvp_ui_refresh(&rt->ui);
+        return;
+    }
+
+    s_img.status_override[0] = '\0';
+    rt->hires_photo_suspended = false;
+    rt->hires_suspended_mode = ZVP_HIRES_MODE_OFF;
+    rt->og_suspended_mode = ZVP_OPENGATE_MODE_OFF;
+    rt->hires_movie_ready_since_ms = 0u;
+    rt->hires_photo_seen_streak = 0u;
+
+    zvp_hires_mode_t prev_hr = rt->hires.mode;
+    zvp_opengate_mode_t prev_og = rt->opengate.mode;
     zvp_movie_spec_t want_spec = zvp_hires_required_movie_spec((uint8_t)target_hd,
                                                                (uint8_t)og_target);
     zvp_movie_spec_t prev_spec = zvp_hires_required_movie_spec((uint8_t)prev_hr,
@@ -806,11 +887,13 @@ static void on_hires_badge_clicked(lv_event_t *e)
     zvp_runtime_t *rt = zvp_runtime_get();
     if (!rt) return;
     zvp_ui_set_focus_obj(&rt->ui, s_img.card_hires);
-    bool bin_on = hires_binning_active(rt);
-    bool is_off = (rt->hires.mode == ZVP_HIRES_MODE_OFF) && !bin_on;
+    zvp_hires_mode_t eff_hr = rt->hires_photo_suspended ? rt->hires_suspended_mode : rt->hires.mode;
+    zvp_opengate_mode_t eff_og = rt->hires_photo_suspended ? rt->og_suspended_mode : rt->opengate.mode;
+    bool bin_on = (eff_og != ZVP_OPENGATE_MODE_OFF);
+    bool is_off = (eff_hr == ZVP_HIRES_MODE_OFF) && !bin_on;
     if (!is_off) {
-        s_img.last_hires_mode = rt->hires.mode;
-        s_img.last_og_mode = rt->opengate.mode;
+        s_img.last_hires_mode = eff_hr;
+        s_img.last_og_mode = eff_og;
         trigger_hires_disable_all(rt, "bento_badge");
         return;
     }
@@ -2031,44 +2114,52 @@ static void imaging_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt)
     (void)ui;
 
 #if ZVP_FEAT_HIRES
+    zvp_hires_mode_t eff_hr = rt->hires_photo_suspended ? rt->hires_suspended_mode : rt->hires.mode;
+    zvp_opengate_mode_t eff_og = rt->hires_photo_suspended ? rt->og_suspended_mode : rt->opengate.mode;
     uint8_t cur_res = 0u, cur_depth = 0u, cur_fmt = 0u, cur_rate = 2u;
-    bool hires_on = hires_unpack_mode(rt->hires.mode, &cur_res, &cur_depth, &cur_fmt, &cur_rate);
-    bool bin_on = hires_binning_active(rt);
-    bool is_off = (rt->hires.mode == ZVP_HIRES_MODE_OFF) && !bin_on;
+    bool hires_on = hires_unpack_mode(eff_hr, &cur_res, &cur_depth, &cur_fmt, &cur_rate);
+    bool bin_on = (eff_og != ZVP_OPENGATE_MODE_OFF);
+    bool is_off = (eff_hr == ZVP_HIRES_MODE_OFF) && !bin_on;
+    bool photo_paused = rt->hires_photo_suspended && !is_off;
 
     static const char *const k_d_txt[2] = { "10bit", "8bit" };
     static const char *const k_f_txt[2] = { "4:2:2", "4:2:0" };
     static const char *const k_r_txt[4] = { "50M", "100M", "150M", "200M" };
 
     /* 1. 刷新 Bento 首页摘要 */
-    char hr_sum[96];
+    char hr_sum[112];
+    const char *paused_tag = photo_paused
+        ? ZVP_TR(" (拍照暂停)", " (Photo paused)", " (Tam dung)", " (静止画待機)", " (พักโหมดภาพนิ่ง)", " (Jeda Foto)", " (拍照暫停)")
+        : "";
     if (is_off) {
         snprintf(hr_sum, sizeof(hr_sum), "%s", ZVP_TR("原厂 4K / 1080p 直出", "Stock 4K / 1080p", "4K / 1080p gốc", "純正 4K / 1080p 出力", "เดิม 4K / 1080p", "4K / 1080p Bawaan", "原廠 4K / 1080p 直出"));
     } else if (bin_on) {
-        const char *fps_s = (rt->opengate.mode == ZVP_OPENGATE_MODE_BINNING_24P) ? "24p" : "30p";
+        const char *fps_s = (eff_og == ZVP_OPENGATE_MODE_BINNING_24P) ? "24p" : "30p";
         uint8_t bd = (hires_on && cur_res == 2u) ? cur_depth : 1u;
         uint8_t bf = (hires_on && cur_res == 2u) ? cur_fmt : 1u;
         uint8_t br = (hires_on && cur_res == 2u) ? cur_rate : 0u;
-        snprintf(hr_sum, sizeof(hr_sum), "OpenGate 3:2 %s · %s %s %s",
-                 fps_s, k_d_txt[bd & 1u], k_f_txt[bf & 1u], k_r_txt[br & 3u]);
+        snprintf(hr_sum, sizeof(hr_sum), "OpenGate 3:2 %s · %s %s %s%s",
+                 fps_s, k_d_txt[bd & 1u], k_f_txt[bf & 1u], k_r_txt[br & 3u], paused_tag);
     } else if (hires_on) {
-        snprintf(hr_sum, sizeof(hr_sum), "%s · %s %s %s",
+        snprintf(hr_sum, sizeof(hr_sum), "%s · %s %s %s%s",
                  (cur_res == 1u) ? "4.9K -> 4K" : "4.9K -> 1080p",
-                 k_d_txt[cur_depth & 1u], k_f_txt[cur_fmt & 1u], k_r_txt[cur_rate & 3u]);
+                 k_d_txt[cur_depth & 1u], k_f_txt[cur_fmt & 1u], k_r_txt[cur_rate & 3u], paused_tag);
     } else {
         snprintf(hr_sum, sizeof(hr_sum), "%s", rt->hires.status_msg);
     }
     if (!is_off) {
-        s_img.last_hires_mode = rt->hires.mode;
-        s_img.last_og_mode = rt->opengate.mode;
+        s_img.last_hires_mode = eff_hr;
+        s_img.last_og_mode = eff_og;
     }
     zvp_ui_set_label_if_changed(s_img.lbl_hires_desc, hr_sum);
     zvp_ui_set_m1_card_active(s_img.card_hires, !is_off);
     zvp_ui_set_mini_btn_tone(s_img.btn_hires_badge,
                              is_off ? ZVP_UI_TONE_NEUTRAL : ZVP_UI_TONE_AMBER);
     zvp_ui_set_label_if_changed(s_img.lbl_hires_badge,
-                                is_off ? ZVP_TR("原厂", "Stock", "Gốc", "純正", "เดิม", "Bawaan", "原廠")
-                                       : ZVP_TR("已启用", "Active", "Đang bật", "有効", "เปิด", "Aktif", "已啟用"));
+                                photo_paused
+                                    ? ZVP_TR("已暂停", "Paused", "Tam dung", "待機中", "พักไว้", "Jeda", "已暫停")
+                                    : (is_off ? ZVP_TR("原厂", "Stock", "Gốc", "純正", "เดิม", "Bawaan", "原廠")
+                                              : ZVP_TR("已启用", "Active", "Đang bật", "有効", "เปิด", "Aktif", "已啟用")));
 #endif
 
 #if ZVP_FEAT_SAFETY_SHUTTER

@@ -4724,6 +4724,16 @@ static void test_hires_49k_oversample_and_guards(void)
         assert(memcmp(g_mock_hires.site_buf[i], sites[i].stock, sites[i].len) == 0);
     }
 
+    /* 4.11 拍照模式敏感受限判定：OpenGate 与 4:2:2 需在拍照模式自动挂起，纯 4K/HD420 编码表不受影响 */
+    assert(!zvp_hires_is_photo_sensitive((uint8_t)ZVP_HIRES_MODE_OFF, 0u));
+    assert(!zvp_hires_is_photo_sensitive((uint8_t)ZVP_HIRES_MODE_49K_4K_150M, 0u));
+    assert(!zvp_hires_is_photo_sensitive((uint8_t)ZVP_HIRES_MODE_49K_4K_200M, 0u));
+    assert(!zvp_hires_is_photo_sensitive((uint8_t)ZVP_HIRES_MODE_HD_8B_420_100M, 0u));
+    assert(zvp_hires_is_photo_sensitive((uint8_t)ZVP_HIRES_MODE_49K_150M, 0u));
+    assert(zvp_hires_is_photo_sensitive((uint8_t)ZVP_HIRES_MODE_HD_10B_422_150M, 0u));
+    assert(zvp_hires_is_photo_sensitive((uint8_t)ZVP_HIRES_MODE_OFF, (uint8_t)ZVP_OPENGATE_MODE_OG32_24P));
+    assert(zvp_hires_is_photo_sensitive((uint8_t)ZVP_HIRES_MODE_HD_8B_420_100M, (uint8_t)ZVP_OPENGATE_MODE_OG32_30P));
+
     /* 5. 中途写入失败（第 5 号位点写失败）：自动全量回滚已改写的 0..4 位点至原厂字节 */
     mock_hires_reset();
     g_mock_hires.fail_write_site = 5;
