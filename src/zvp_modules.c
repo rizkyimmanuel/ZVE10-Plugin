@@ -252,8 +252,10 @@ static bool mod_hires_tick(zvp_runtime_t *rt, uint64_t now_ms,
             rt->og_suspended_mode = prev_og;
             rt->hires_movie_ready_since_ms = 0u;
             rt->hires_photo_seen_streak = 0u;
-            rt->hires_trial_armed = false;
-            rt->hires_trial_armed_ms = 0u;
+            if (rt->hires.hd60_rate == 0u && rt->hires.hd120_rate == 0u) {
+                rt->hires_trial_armed = false;
+                rt->hires_trial_armed_ms = 0u;
+            }
             zvp_runtime_save_prefs();
             zvp_logf("[hires] still/photo mode -> hardware suspended (hr_rc=%d og_rc=%d saved hires=%u og=%u)",
                      hrc, orc, (unsigned)prev_hr, (unsigned)prev_og);
@@ -312,8 +314,10 @@ static bool mod_hires_tick(zvp_runtime_t *rt, uint64_t now_ms,
         if (hrc != 0 || orc != 0) {
             (void)zvp_opengate_set_mode(&rt->opengate, ZVP_OPENGATE_MODE_OFF);
             (void)zvp_hires_set_mode(&rt->hires, ZVP_HIRES_MODE_OFF);
-            rt->hires_trial_armed = false;
-            rt->hires_trial_armed_ms = 0u;
+            if (rt->hires.hd60_rate == 0u && rt->hires.hd120_rate == 0u) {
+                rt->hires_trial_armed = false;
+                rt->hires_trial_armed_ms = 0u;
+            }
             zvp_runtime_save_prefs();
             zvp_logf("[hires] movie resume failed (hr_rc=%d og_rc=%d) -> OFF", hrc, orc);
         } else {
