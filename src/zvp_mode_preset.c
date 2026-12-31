@@ -614,6 +614,10 @@ static void exp_step_restore(zvp_mode_preset_ctx_t *ctx, const zvp_exp_telemetry
         if (now_ms < ctx->exp_next_try_ms) {
             return;
         }
+        /* Wait for Auto-PP to settle before stepping AP/SS so ObjCamera never drops IPC calls. */
+        if (ctx->pp_switch_pending && now_ms < ctx->exp_wait_deadline_ms) {
+            return;
+        }
         bool ap_sent = ap_ok ? exp_fire_ap_burst(ctx, cur_ap, target_ap) : false;
         bool ss_sent = exp_fire_ss_burst(ctx, cn, cd, tn, td);
         if (!ap_sent) ctx->exp_ap_done = 1u;
@@ -770,16 +774,19 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
             zvp_mode_preset_cam_t prev = ctx->observed_mode;
             ctx->observed_mode = cur;
             ctx->mode_change_ms = now_ms;
-            /* Save user's last PP of the mode we are leaving (if we already read it). */
-            if (prev == ZVP_MODE_PRESET_CAM_MOVIE && ctx->current_pp >= 0) {
-                ctx->cfg.last_movie_pp = clamp_pp(ctx->current_pp);
-                zvp_mode_preset_finalize(&ctx->cfg);
-            } else if (prev == ZVP_MODE_PRESET_CAM_STILL && ctx->current_pp >= 0) {
-                ctx->cfg.last_still_pp = clamp_pp(ctx->current_pp);
-                zvp_mode_preset_finalize(&ctx->cfg);
+            /* Save user's last PP of the mode we are leaving ONLY if it had fully settled. */
+            if (!ctx->pp_switch_pending && ctx->stable_mode == prev && ctx->current_pp >= 0) {
+                if (prev == ZVP_MODE_PRESET_CAM_MOVIE) {
+                    ctx->cfg.last_movie_pp = clamp_pp(ctx->current_pp);
+                    zvp_mode_preset_finalize(&ctx->cfg);
+                } else if (prev == ZVP_MODE_PRESET_CAM_STILL) {
+                    ctx->cfg.last_still_pp = clamp_pp(ctx->current_pp);
+                    zvp_mode_preset_finalize(&ctx->cfg);
+                }
             }
-            /* Save user's last valid M exposure of the mode we are leaving (never mid-restore). */
-            if (ctx->exp_phase == ZVP_EXP_IDLE && exp_core_is_valid(&ctx->exp_last)) {
+            /* Save user's last valid M exposure of the mode we are leaving ONLY if settled (never mid-restore or mid-PP). */
+            if (ctx->exp_phase == ZVP_EXP_IDLE && !ctx->pp_switch_pending &&
+                ctx->stable_mode == prev && exp_core_is_valid(&ctx->exp_last)) {
                 bool saved_slot = false;
                 if (prev == ZVP_MODE_PRESET_CAM_MOVIE) {
                     exp_capture_slot(&ctx->exp_cfg.movie, &ctx->exp_last);

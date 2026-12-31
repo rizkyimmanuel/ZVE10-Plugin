@@ -1926,31 +1926,43 @@ static int mp_plat_apply_video_mode(bool to_slow, zvp_mode_preset_hq_t hq_preset
         return -EBUSY;
     }
 #if ZVP_FEAT_HIRES
-    /* Safety guard: NEVER apply a 4.9K RAM patch unless the camera is physically in 4K (sz==4). */
+    /* Safety guard: NEVER apply a 4.9K RAM patch unless camera is in 4K (or NTSC auto-syncs to 4K first). */
     zvp_mode_preset_movie_info_t mi;
     if (!to_slow) {
-        if (!mp_plat_read_movie_info(&mi) || !mi.is_4k) {
-            zvp_logf("[mode_preset] refuse 4.9K patch: camera not in 4K (valid=%d sz=%u)",
-                     mi.valid ? 1 : 0, (unsigned)mi.raw_sz);
-            return -ENOTSUP;
-        }
         zvp_hires_mode_t want_hires = (hq_preset == ZVP_MODE_PRESET_HQ_1080_150M)
                                           ? ZVP_HIRES_MODE_49K_8B_150M
                                           : ZVP_HIRES_MODE_49K_4K_150M;
+        if (rt->opengate.mode != ZVP_OPENGATE_MODE_OFF) {
+            (void)zvp_opengate_set_mode(&rt->opengate, ZVP_OPENGATE_MODE_OFF);
+        }
+        if (is_ntsc) {
+            int sync_rc = zvp_bridge_sync_movie_rec_preset(ZVP_MOVIE_SPEC_4K_30P);
+            rt->movie_sync_rc = sync_rc;
+            if (sync_rc != 0) {
+                zvp_logf("[mode_preset] NTSC 4K sync failed rc=%d", sync_rc);
+                return sync_rc;
+            }
+        } else if (!mp_plat_read_movie_info(&mi) || !mi.is_4k) {
+            zvp_logf("[mode_preset] refuse 4.9K patch: PAL camera not in 4K (valid=%d sz=%u)",
+                     mi.valid ? 1 : 0, (unsigned)mi.raw_sz);
+            return -ENOTSUP;
+        }
         zvp_runtime_arm_hires_trial(zvp_monotonic_ms());
         int hrc = zvp_hires_set_mode(&rt->hires, want_hires);
         if (hrc != 0) {
-            zvp_runtime_clear_hires_trial("mode_preset_fail");
+            if (rt->hires.hd60_rate == 0u && rt->hires.hd120_rate == 0u) {
+                zvp_runtime_clear_hires_trial("mode_preset_fail");
+            }
             zvp_logf("[mode_preset] hires_set_mode(%d) failed rc=%d", (int)want_hires, hrc);
             return hrc;
         }
-        if (!is_ntsc) {
-            return -ENOTSUP;
-        }
-        return zvp_bridge_sync_movie_rec_preset(ZVP_MOVIE_SPEC_4K_30P);
+        return is_ntsc ? 0 : -ENOTSUP;
     }
 
-    /* Switching to SLOW: restore stock hires OFF cleanly (safe in both 4K and HD). */
+    /* Switching to SLOW: restore stock 4.9K/OpenGate OFF cleanly (preserving any 50/60p HD bitrate tier). */
+    if (rt->opengate.mode != ZVP_OPENGATE_MODE_OFF) {
+        (void)zvp_opengate_set_mode(&rt->opengate, ZVP_OPENGATE_MODE_OFF);
+    }
     if (rt->hires.mode != ZVP_HIRES_MODE_OFF) {
         int hrc = zvp_hires_set_mode(&rt->hires, ZVP_HIRES_MODE_OFF);
         if (hrc != 0) {

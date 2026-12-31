@@ -605,6 +605,74 @@ static void test_auto_exp_stall_abort_and_safety_cancel(void)
     assert(ctx.exp_phase == ZVP_EXP_IDLE);
 }
 
+static void test_auto_exp_manual_lens_and_rapid_switch_guard(void)
+{
+    /* 1. Rapid switch before PP/Exp finishes must NOT corrupt Still PP or Still exposure */
+    reset_mock(true);
+    g_cam.sim_exp = true;
+    g_cam.ap_real_sign = 1;
+    g_cam.ss_real_sign = -1;
+    g_cam.movie_mode = true;
+    g_cam.pp = 7;
+    g_cam.ap_idx = 8;  /* F3.5 */
+    g_cam.ss_idx = 4;  /* 1/50 */
+    g_cam.exp_info.iso_vals[2] = 22;
+
+    zvp_mode_preset_ctx_t ctx;
+    zvp_mode_preset_ops_t ops = make_ops();
+    zvp_mode_preset_init(&ctx, &ops);
+
+    zvp_mode_exp_cfg_t cfg;
+    zvp_mode_exp_defaults(&cfg);
+    cfg.enabled = 1u;
+    cfg.still.valid = 1u; cfg.still.ap_x100 = 200; cfg.still.ss_num = 1; cfg.still.ss_den = 160; cfg.still.iso_idx = 11;
+    cfg.movie.valid = 1u; cfg.movie.ap_x100 = 350; cfg.movie.ss_num = 1; cfg.movie.ss_den = 50;  cfg.movie.iso_idx = 22;
+    zvp_mode_exp_finalize(&cfg);
+    zvp_mode_preset_load_exp_cfg(&ctx, &cfg);
+
+    uint64_t t = 100u;
+    zvp_mode_preset_tick(&ctx, t);
+    t += 400u; zvp_mode_preset_tick(&ctx, t); /* Settled in Movie */
+    /* Briefly flip to Still, then immediately flip back to Movie before debounce/PP finishes */
+    g_cam.movie_mode = false;
+    t += 400u; zvp_mode_preset_tick(&ctx, t);
+    g_cam.movie_mode = true;
+    t += 120u; zvp_mode_preset_tick(&ctx, t);
+    assert(ctx.cfg.last_still_pp == 0);
+    assert(ctx.exp_cfg.still.ap_x100 == 200);
+    assert(ctx.exp_cfg.still.ss_den == 160);
+    assert(ctx.exp_cfg.still.iso_idx == 11);
+
+    /* 2. Manual lens (ap=0,100,100,100,100): Shutter & ISO still restore cleanly */
+    g_cam.sim_exp = false;
+    g_cam.exp_info.exp_mode = 4;
+    g_cam.exp_info.ap_mask = 0x1fu;
+    g_cam.exp_info.ap_vals[0] = 0;
+    g_cam.exp_info.ap_vals[1] = 100;
+    g_cam.exp_info.ap_vals[2] = 100;
+    g_cam.exp_info.ss_mask = 0x3fu;
+    g_cam.exp_info.ss_vals[0] = 1; g_cam.exp_info.ss_vals[1] = 50;
+    g_cam.exp_info.ss_vals[2] = 1; g_cam.exp_info.ss_vals[3] = 4000;
+    g_cam.exp_info.ss_vals[4] = 30; g_cam.exp_info.ss_vals[5] = 1;
+    g_cam.exp_info.iso_mask = 0x3fu;
+    g_cam.exp_info.iso_vals[2] = 22;
+    g_cam.exp_info.iso_vals[3] = 11;
+    g_cam.exp_info.iso_vals[4] = 29;
+    g_cam.exp_info.iso_vals[5] = 1;
+
+    g_cam.movie_mode = false;
+    g_cam.ap_step_calls = 0;
+    g_cam.ss_step_calls = 0;
+    g_cam.iso_apply_calls = 0;
+    for (int i = 0; i < 12; ++i) {
+        t += 150u;
+        zvp_mode_preset_tick(&ctx, t);
+    }
+    assert(g_cam.ap_step_calls == 0);   /* Never steps invalid manual-lens aperture */
+    assert(g_cam.ss_step_calls > 0);    /* Shutter burst still fired */
+    assert(g_cam.iso_apply_calls > 0);  /* ISO still applied */
+}
+
 int main(void)
 {
     test_cfg_crc_roundtrip();
@@ -618,6 +686,7 @@ int main(void)
     test_exp_cfg_and_sentinel_reject();
     test_auto_exp_still_movie_separate_with_pp_wait();
     test_auto_exp_stall_abort_and_safety_cancel();
+    test_auto_exp_manual_lens_and_rapid_switch_guard();
     printf("test_zvp_mode_preset: ALL PASSED\n");
     return 0;
 }
