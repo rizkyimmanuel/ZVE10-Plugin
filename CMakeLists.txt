@@ -32,6 +32,7 @@ endif()
 
 option(ZVP_FEAT_LUT "启用色彩滤镜引擎与左滑滤镜抽屉 (含 V3 68 款内置滤镜)" ON)
 option(ZVP_FEAT_LUT_LEGACY_V1 "内置 V1Fuji 11 款富士滤镜包 (依赖 ZVP_FEAT_LUT，约占 29 KB)" ON)
+option(ZVP_FEAT_LUT_ARRI_LOGC "内置 ARRI LogC3 / LogC4 曲线包 (依赖 ZVP_FEAT_LUT，约占 8 KB)" ON)
 option(ZVP_FEAT_COLOR_CAL "启用屏幕校色工作台与监看还原" ON)
 option(ZVP_FEAT_NATIVE_TOUCH "启用原厂菜单与 Fn 面板全触控" ON)
 option(ZVP_FEAT_PALETTE "启用二维调色盘浮窗与 Fn 长按呼出 (依赖 ZVP_FEAT_LUT)" ON)
@@ -70,6 +71,7 @@ endif()
 set(ZVP_ALL_FEATURES
     LUT
     LUT_LEGACY_V1
+    LUT_ARRI_LOGC
     COLOR_CAL
     NATIVE_TOUCH
     PALETTE
@@ -121,6 +123,10 @@ if(NOT ZVP_EFF_FEAT_LUT)
     if(ZVP_EFF_FEAT_LUT_LEGACY_V1)
         message(STATUS "[ZVP] ZVP_FEAT_LUT=OFF -> 自动关闭 ZVP_FEAT_LUT_LEGACY_V1")
         set(ZVP_EFF_FEAT_LUT_LEGACY_V1 OFF)
+    endif()
+    if(ZVP_EFF_FEAT_LUT_ARRI_LOGC)
+        message(STATUS "[ZVP] ZVP_FEAT_LUT=OFF -> 自动关闭 ZVP_FEAT_LUT_ARRI_LOGC")
+        set(ZVP_EFF_FEAT_LUT_ARRI_LOGC OFF)
     endif()
     if(ZVP_EFF_FEAT_PALETTE)
         message(STATUS "[ZVP] ZVP_FEAT_LUT=OFF -> 自动关闭 ZVP_FEAT_PALETTE")

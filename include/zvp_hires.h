@@ -61,6 +61,7 @@ extern "C" {
 
 #define ZVP_HIRES_SITE_COUNT      33u
 #define ZVP_HD60_SITE_COUNT       6u
+#define ZVP_HD5060_SITE_COUNT     12u
 #define ZVP_HD120_SITE_COUNT      2u
 #define ZVP_HIRES_CORE_SITE_COUNT 11u
 #define ZVP_HIRES_MP4_DIM_SITE    32u
@@ -97,6 +98,18 @@ typedef enum {
     ZVP_HIRES_MODE_HD_10B_422_150M = 17,
     ZVP_HIRES_MODE_HD_10B_422_200M = 18,
     ZVP_HIRES_MODE_49K_4K_200M = 19,
+    /* 50p/60p OpenGate HD modes (HD rows 10/11: 59.94p / 50p) */
+    ZVP_HIRES_MODE_HD5060_8B_420_100M = 20,
+    ZVP_HIRES_MODE_HD5060_8B_420_150M = 21,
+    ZVP_HIRES_MODE_HD5060_8B_420_200M = 22,
+    ZVP_HIRES_MODE_HD5060_8B_422_50M  = 23,
+    ZVP_HIRES_MODE_HD5060_8B_422_100M = 24,
+    ZVP_HIRES_MODE_HD5060_8B_422_150M = 25,
+    ZVP_HIRES_MODE_HD5060_8B_422_200M = 26,
+    ZVP_HIRES_MODE_HD5060_10B_422_50M  = 27,
+    ZVP_HIRES_MODE_HD5060_10B_422_100M = 28,
+    ZVP_HIRES_MODE_HD5060_10B_422_150M = 29,
+    ZVP_HIRES_MODE_HD5060_10B_422_200M = 30,
     ZVP_HIRES_MODE_COUNT
 } zvp_hires_mode_t;
 
@@ -150,6 +163,7 @@ typedef struct zvp_hires_ctx {
  */
 const zvp_hires_site_t *zvp_hires_get_sites(uint32_t *out_count);
 const zvp_hires_site_t *zvp_hires_get_hd60_sites(uint32_t *out_count);
+const zvp_hires_site_t *zvp_hires_get_hd5060_sites(uint32_t *out_count);
 const zvp_hires_site_t *zvp_hires_get_hd120_sites(uint32_t *out_count);
 
 /**
@@ -219,16 +233,23 @@ static inline bool zvp_hires_is_49k_mode(zvp_hires_mode_t mode)
            mode == ZVP_HIRES_MODE_49K_4K_200M;
 }
 
+static inline bool zvp_hires_is_hd5060_mode(zvp_hires_mode_t mode)
+{
+    return mode >= ZVP_HIRES_MODE_HD5060_8B_420_100M && mode <= ZVP_HIRES_MODE_HD5060_10B_422_200M;
+}
+
 static inline bool zvp_hires_is_hd_mode(zvp_hires_mode_t mode)
 {
-    return mode >= ZVP_HIRES_MODE_HD_8B_420_100M && mode <= ZVP_HIRES_MODE_HD_10B_422_200M;
+    return (mode >= ZVP_HIRES_MODE_HD_8B_420_100M && mode <= ZVP_HIRES_MODE_HD_10B_422_200M) ||
+           zvp_hires_is_hd5060_mode(mode);
 }
 
 typedef enum {
     ZVP_MOVIE_SPEC_STOCK = 0,
-    ZVP_MOVIE_SPEC_4K_30P = 1, /* XAVC S 4K: NTSC 30p 100M / PAL 25p 100M */
-    ZVP_MOVIE_SPEC_HD_24P = 2, /* XAVC S HD: 24p 50M */
-    ZVP_MOVIE_SPEC_HD_30P = 3  /* XAVC S HD: NTSC 30p 50M / PAL 25p 50M */
+    ZVP_MOVIE_SPEC_4K_30P = 1,   /* XAVC S 4K: NTSC 30p 100M / PAL 25p 100M */
+    ZVP_MOVIE_SPEC_HD_24P = 2,   /* XAVC S HD: 24p 50M */
+    ZVP_MOVIE_SPEC_HD_30P = 3,   /* XAVC S HD: NTSC 30p 50M / PAL 25p 50M */
+    ZVP_MOVIE_SPEC_HD_5060P = 4  /* XAVC S HD: NTSC 60p / PAL 50p */
 } zvp_movie_spec_t;
 
 /**

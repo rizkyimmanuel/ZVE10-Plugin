@@ -705,6 +705,10 @@ int zvp_bridge_init_lut_ops(zvp_lut_platform_ops_t *out_lut_ops)
     out_lut_ops->legacy_v1_bundle_data = g_zvp_zplook_legacy_v1_blob;
     out_lut_ops->legacy_v1_bundle_len  = G_ZVP_ZPLOOK_LEGACY_V1_BLOB_SIZE; /* V1Fuji 11 款富士滤镜 */
 #endif
+#if ZVP_FEAT_LUT_ARRI_LOGC
+    out_lut_ops->arri_logc_bundle_data = g_zvp_zplook_arri_logc_blob;
+    out_lut_ops->arri_logc_bundle_len  = G_ZVP_ZPLOOK_ARRI_LOGC_BLOB_SIZE; /* ARRI LogC3 / LogC4 */
+#endif
     out_lut_ops->remove_file         = zvp_hal_remove_file;
     out_lut_ops->apply_yap_grain     = lut_plat_apply_yap_grain;
     out_lut_ops->apply_dcv_mode      = lut_plat_apply_dcv_mode;
@@ -1062,12 +1066,24 @@ int zvp_bridge_sync_movie_rec_preset(zvp_movie_spec_t spec)
     if (spec == ZVP_MOVIE_SPEC_STOCK) {
         return zvp_bridge_restore_movie_rec_snapshot();
     }
-    if (spec < ZVP_MOVIE_SPEC_4K_30P || spec > ZVP_MOVIE_SPEC_HD_30P) {
+    if (spec < ZVP_MOVIE_SPEC_4K_30P || spec > ZVP_MOVIE_SPEC_HD_5060P) {
         return -EINVAL;
     }
     if (zvp_hal_is_movie_recording()) {
         zvp_logf("[movie_sync] skip spec=%u: camera is recording", (unsigned)spec);
         return -EBUSY;
+    }
+    bool is_mr = zvp_hal_is_mr_mode();
+    if (spec == ZVP_MOVIE_SPEC_HD_5060P) {
+        if (movie_snap_load_persisted() == 0) {
+            (void)zvp_bridge_restore_movie_rec_snapshot();
+        }
+        if (movie_current_is_hd(is_mr)) {
+            zvp_logf("[movie_sync] spec=HD_5060P: camera already at XAVC S HD (mr=%d)", is_mr ? 1 : 0);
+            return 0;
+        }
+        zvp_logf("[movie_sync] abort spec=HD_5060P: camera not in XAVC S HD (mr=%d)", is_mr ? 1 : 0);
+        return -ENOTSUP;
     }
 
     /* Issue #115：必须先读取并校验 TV 制式；读取失败/非法值一律中止，不得回落到固定表 */
@@ -1079,7 +1095,6 @@ int zvp_bridge_sync_movie_rec_preset(zvp_movie_spec_t spec)
         return -ENOSYS;
     }
     bool is_ntsc = (tv_sys == 1u);
-    bool is_mr   = zvp_hal_is_mr_mode();
 
     if (movie_already_at_spec(spec, is_mr)) {
         zvp_logf("[movie_sync] already matched spec=%u (%s, mr=%d)",
@@ -1262,6 +1277,9 @@ int zvp_bridge_movie_spec_incompatible(uint8_t hires_mode, uint8_t og_mode)
     uint8_t tv_sys = 0u;
     bool tv_ok = movie_read_u8(ZVP_BKID_MV_TV_SYS, true, &tv_sys);
     bool is_ntsc = (tv_ok && tv_sys == 1u);
+    if (need == ZVP_MOVIE_SPEC_HD_5060P) {
+        return is_hd ? 0 : 1;
+    }
     if (need == ZVP_MOVIE_SPEC_HD_24P || need == ZVP_MOVIE_SPEC_HD_30P) {
         if (!is_hd) {
             return 1; /* 例如 OpenGate 生效时手动切回 4K */

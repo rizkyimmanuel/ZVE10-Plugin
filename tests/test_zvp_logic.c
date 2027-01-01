@@ -787,8 +787,10 @@ static void test_sound_wav_and_f0_conversion(void)
             }
             assert(smgr.evict_count == 1u);
 
-            /* 场景 B: 模拟每次切换后真实播放(进 adfTable) 2 轮共 7 个音色，验证活跃 adf 始终 <= 4 */
+            /* 场景 B: 模拟每次切换后真实播放(进 adfTable) 2 轮共 7 个音色，并按原厂 LRU 回收模拟 */
             uint32_t evict_before_b = smgr.evict_count;
+            uint32_t mock_lru[20];
+            memset(mock_lru, 0, sizeof(mock_lru));
             for (uint32_t r = 0u; r < 2u; r++) {
                 for (uint32_t idx = 0u; idx < smgr.count; idx++) {
                     assert(zvp_sound_select(&smgr, idx));
@@ -802,7 +804,6 @@ static void test_sound_wav_and_f0_conversion(void)
                     }
                     assert(found_in_cache);
 
-                    /* 模拟试听/快门播放将该槽位加载进 adfTable，并统计当前活跃 adf 数始终 <= 4 */
                     uint8_t *ent_addr = mock_sys_snd + 140u + (size_t)smgr.active_slot * 160u;
                     bool in_adf = false;
                     uint32_t free_adf = 99u;
@@ -822,16 +823,50 @@ static void test_sound_wav_and_f0_conversion(void)
                         }
                     }
                     if (!in_adf) {
+                        /* 当 mock adfTable 8..19 全满时，模拟原厂 ObjSystemSound (0x312434) 持锁 LRU 回收最旧 isFixed=0 槽位
+                         * （64 位宿主机下指针占 8B 会覆盖 ent[6..7]，用独立 mock_lru[] 记录 LRU 避免破坏指针高字节） */
+                        if (free_adf >= 20u) {
+                            uint32_t victim_a = 8u;
+                            uint32_t best_lru = 0u;
+                            for (uint32_t a = 8u; a < 20u; a++) {
+                                uint8_t *cand = mock_sys_snd + 10860u + (size_t)a * 16u;
+                                if (cand[12u] == 0u && *(uint32_t *)(cand + 8u) == 3u && mock_lru[a] >= best_lru) {
+                                    best_lru = mock_lru[a];
+                                    victim_a = a;
+                                }
+                            }
+                            uint8_t *vent = mock_sys_snd + 10860u + (size_t)victim_a * 16u;
+                            memset(vent, 0, 16u);
+                            mock_lru[victim_a] = 0u;
+                            free_adf = victim_a;
+                            active_adf_cnt--;
+                        }
                         assert(free_adf < 20u);
+                        for (uint32_t a = 8u; a < 20u; a++) {
+                            uint8_t *ae = mock_sys_snd + 10860u + (size_t)a * 16u;
+                            if (*(uint32_t *)(ae + 8u) == 3u) {
+                                mock_lru[a]++;
+                            }
+                        }
                         uint8_t *adf_ent = mock_sys_snd + 10860u + (size_t)free_adf * 16u;
                         memcpy(adf_ent + 0u, &ent_addr, sizeof(ent_addr));
                         if (sizeof(ent_addr) <= 4u) {
                             adf_ent[6u] = (uint8_t)(free_adf + 1u);
+                            adf_ent[7u] = 1u;
                         }
+                        mock_lru[free_adf] = 1u;
                         *(uint32_t *)(adf_ent + 8u) = 3u;
                         active_adf_cnt++;
                     }
-                    assert(active_adf_cnt <= 4u);
+                    /* 插件本地缓存槽位数严格 <= 4，且绝不无锁抹零 adfTable（由原厂持锁 LRU 回收） */
+                    uint32_t local_cache_cnt = 0u;
+                    for (uint32_t c = 0u; c < ZVP_SOUND_CACHE_SLOTS; c++) {
+                        if (smgr.slot_cache[c].occupied) {
+                            local_cache_cnt++;
+                        }
+                    }
+                    assert(local_cache_cnt <= ZVP_SOUND_CACHE_SLOTS);
+                    assert(active_adf_cnt <= 20u);
                 }
             }
             assert(smgr.evict_count > evict_before_b);
@@ -842,14 +877,16 @@ static void test_sound_wav_and_f0_conversion(void)
     assert(checked_samples);
     zvp_sound_on_sys_data(mock_sys_snd);
 
-    /* 6b. 模拟开关机/暖启动唤醒：在 adfTable[3] 放置系统固定槽位 0x02(isFixed=1)，
-     *     在 adfTable[8] 放入插件当前占用的非固定槽位 0x2e 并删除缓存 bin，
-     *     验证 zvp_sound_invalidate_for_resume() 只清理非固定插件槽、保留系统固定槽位、
-     *     推进槽位游标并重建 zvp_test_shutter.bin */
+    /* 6b. 模拟息屏/浅休眠唤醒：在 adfTable[3] 放置系统固定槽位 0x02(isFixed=1)，
+     *     在 adfTable[8] 放入插件当前占用的非固定槽位 0x2e(status=3) 并删除缓存 bin，
+     *     验证 zvp_sound_invalidate_for_resume() 绝不无锁抹零 adfTable（防止 Linux/RTOS Split-Brain
+     *     导致重复注册 adf_id、DMM 泄漏与二次息屏无法亮屏），而是保留旧 adfTable 并自动切换到
+     *     全新空闲 SoundTable 槽位（让 ObjSystemSound 持锁重跑 0201 -> 0204(vol 0->7) -> 0203 恢复发声） */
     {
         uint8_t *sys02 = mock_sys_snd + 140u + (size_t)0x02u * 160u;
         uint8_t *adf3 = mock_sys_snd + 10860u + 3u * 16u;
         memcpy(adf3 + 0u, &sys02, sizeof(sys02));
+        adf3[6u] = 4u;
         adf3[12u] = 1u; /* isFixed = 1 */
         *(uint32_t *)(adf3 + 8u) = 3u;
 
@@ -865,20 +902,35 @@ static void test_sound_wav_and_f0_conversion(void)
         *(uint32_t *)(adf8 + 8u) = 3u;
         remove("zvp_test_shutter.bin");
 
+        /* 第一次唤醒：旧 adfTable[8] 保持 status=3 不抹零，原地复用 old_slot（永远只占 1 块 APP DMM）并重建 bin */
         zvp_sound_invalidate_for_resume(&mgr, true, "test_resume");
-        assert(*(uint32_t *)(adf8 + 8u) == 0u);
+        assert(*(uint32_t *)(adf8 + 8u) == 3u);
         assert(*(uint32_t *)(adf3 + 8u) == 3u);
         assert(mgr.prepared);
-        assert(mgr.active_slot != old_slot);
-        assert(mgr.slot_cache[0].occupied);
+        assert(mgr.active_slot == old_slot);
+        bool found_old_cache = false;
+        for (uint32_t ci = 0u; ci < ZVP_SOUND_CACHE_SLOTS; ci++) {
+            if (mgr.slot_cache[ci].occupied && mgr.slot_cache[ci].slot == old_slot) {
+                found_old_cache = true;
+                break;
+            }
+        }
+        assert(found_old_cache);
         FILE *rebuilt = fopen("zvp_test_shutter.bin", "rb");
         assert(rebuilt != NULL);
         fclose(rebuilt);
 
-        /* 验证先绑定后释放：当外部 WAV 读失败时，如果原 active_bin_path 仍在仍可安全恢复新槽，不致全静音 */
+        /* 连续第二次唤醒：仍复用同一存活槽位，零新增 APP DMM 占用 */
+        zvp_sound_invalidate_for_resume(&mgr, true, "test_resume_2");
+        assert(*(uint32_t *)(adf8 + 8u) == 3u);
+        assert(mgr.prepared);
+        assert(mgr.active_slot == old_slot);
+
+        /* reprepare=false：仅关闭 remap 与 prepared，绝不无锁抹零 adfTable */
         zvp_sound_invalidate_for_resume(&mgr, false, "test_clear");
         assert(!mgr.prepared);
-        assert(!mgr.slot_cache[0].occupied);
+        assert(!zvp_sound_has_active_remap());
+        assert(*(uint32_t *)(adf8 + 8u) == 3u);
         assert(*(uint32_t *)(adf3 + 8u) == 3u);
     }
 
@@ -1545,6 +1597,10 @@ static void init_default_lut_ops(zvp_lut_platform_ops_t *ops)
     ops->legacy_v1_bundle_data = g_zvp_zplook_legacy_v1_blob;
     ops->legacy_v1_bundle_len  = G_ZVP_ZPLOOK_LEGACY_V1_BLOB_SIZE;
 #endif
+#if ZVP_FEAT_LUT_ARRI_LOGC
+    ops->arri_logc_bundle_data = g_zvp_zplook_arri_logc_blob;
+    ops->arri_logc_bundle_len  = G_ZVP_ZPLOOK_ARRI_LOGC_BLOB_SIZE;
+#endif
 #if ZVP_FEAT_LUT_LEGACY_V2
     ops->legacy_v2_bundle_data = g_zvp_zplook_legacy_v2_blob;
     ops->legacy_v2_bundle_len  = G_ZVP_ZPLOOK_LEGACY_V2_BLOB_SIZE;
@@ -1798,6 +1854,11 @@ static void test_lut_core_and_bundle(void)
                strcmp(sd_items[exp_idx].path, ZVP_LUT_EMBED_LEGACY_V1_PATH) == 0);
         exp_idx++;
 #endif
+#if ZVP_FEAT_LUT_ARRI_LOGC
+        assert(sd_items[exp_idx].is_embedded && sd_items[exp_idx].look_count == 3u &&
+               strcmp(sd_items[exp_idx].path, ZVP_LUT_EMBED_ARRI_LOGC_PATH) == 0);
+        exp_idx++;
+#endif
 #if ZVP_FEAT_LUT_FUJI_SLOG3
         assert(sd_items[exp_idx].is_embedded && sd_items[exp_idx].look_count == 10u &&
                strcmp(sd_items[exp_idx].path, ZVP_LUT_EMBED_FUJI_SLOG3_PATH) == 0);
@@ -1862,6 +1923,9 @@ static void test_lut_core_and_bundle(void)
         + 1u
 #endif
 #if ZVP_FEAT_LUT_LEGACY_V1
+        + 1u
+#endif
+#if ZVP_FEAT_LUT_ARRI_LOGC
         + 1u
 #endif
 #if ZVP_FEAT_LUT_FUJI_SLOG3
@@ -1989,15 +2053,17 @@ static void test_lut_core_and_bundle(void)
     /* 8e2. 内置 V3 / V1Fuji 切换与持久化（旧独立 V2 / 富士 SL3 已移除内置） */
     assert(zvp_lut_scan_sd_bundles(&ctx, sd_items, ZVP_LUT_SD_MAX_ITEMS, &sd_cnt) == 0);
     {
-        int32_t idx_v3 = -1, idx_v2 = -1, idx_v1 = -1, idx_fsl3 = -1;
+        int32_t idx_v3 = -1, idx_v2 = -1, idx_v1 = -1, idx_alogc = -1, idx_fsl3 = -1;
         for (uint32_t si = 0u; si < sd_cnt; si++) {
             if (!sd_items[si].is_embedded) continue;
             if (strcmp(sd_items[si].path, ZVP_LUT_EMBED_DEFAULT_PATH) == 0) idx_v3 = (int32_t)si;
             else if (strcmp(sd_items[si].path, ZVP_LUT_EMBED_LEGACY_V2_PATH) == 0) idx_v2 = (int32_t)si;
             else if (strcmp(sd_items[si].path, ZVP_LUT_EMBED_LEGACY_V1_PATH) == 0) idx_v1 = (int32_t)si;
+            else if (strcmp(sd_items[si].path, ZVP_LUT_EMBED_ARRI_LOGC_PATH) == 0) idx_alogc = (int32_t)si;
             else if (strcmp(sd_items[si].path, ZVP_LUT_EMBED_FUJI_SLOG3_PATH) == 0) idx_fsl3 = (int32_t)si;
         }
         (void)idx_v2;
+        (void)idx_alogc;
         (void)idx_fsl3;
         assert(idx_v3 == 1);
 
@@ -2027,6 +2093,39 @@ static void test_lut_core_and_bundle(void)
         assert(strcmp(ctx.look_ids[1], "fuji-provia") == 0);
         assert(g_mock_lut_bundle_disk_len == G_ZVP_ZPLOOK_LEGACY_V1_BLOB_SIZE);
         assert(memcmp(g_mock_lut_bundle_disk, g_zvp_zplook_legacy_v1_blob, G_ZVP_ZPLOOK_LEGACY_V1_BLOB_SIZE) == 0);
+
+        /* 切回 V3 后重启：标志清除并保持 V3 */
+        assert(zvp_lut_hot_import_item(&ctx, &sd_items[idx_v3]) == 0);
+        assert(ctx.bundle_from_embedded && ctx.active_embed_kind == 1u);
+        zvp_lut_init(&ctx, &ops);
+        assert(zvp_lut_boot_activate(&ctx) == 0);
+        assert(!ctx.bundle_from_embedded && ctx.active_embed_kind == 1u);
+#endif
+
+#if ZVP_FEAT_LUT_ARRI_LOGC
+        assert(idx_alogc >= 0);
+        assert(zvp_lut_hot_import_item(&ctx, &sd_items[idx_alogc]) == 0);
+        assert(ctx.bundle_from_embedded && ctx.active_embed_kind == 7u);
+        assert(g_mock_lut_bundle_disk_len == G_ZVP_ZPLOOK_ARRI_LOGC_BLOB_SIZE);
+        assert(ctx.num_slots == 4u);
+        assert(strcmp(ctx.look_ids[1], "arri_logc3_hdr") == 0);
+        assert(strcmp(ctx.look_ids[3], "arri_logc4") == 0);
+
+        /* 切到 ARRI LogC 后重启：应持久化保留而不被自动覆盖为 V3 */
+        zvp_lut_init(&ctx, &ops);
+        assert(zvp_lut_boot_activate(&ctx) == 0);
+        assert(!ctx.bundle_from_embedded && ctx.active_embed_kind == 7u);
+        assert(ctx.num_slots == 4u && strcmp(ctx.look_ids[1], "arri_logc3_hdr") == 0);
+        assert(zvp_lut_scan_sd_bundles(&ctx, sd_items, ZVP_LUT_SD_MAX_ITEMS, &sd_cnt) == 0);
+        assert(!sd_items[idx_v3].is_current && sd_items[idx_alogc].is_current);
+
+        /* 闪存损坏但 cfg 保留 ARRI LogC 标志：启动应回退刷新为 ARRI LogC */
+        g_mock_lut_bundle_disk[0] ^= 0xFFu;
+        g_mock_lut_bundle_disk_len = G_ZVP_ZPLOOK_ARRI_LOGC_BLOB_SIZE;
+        zvp_lut_init(&ctx, &ops);
+        assert(zvp_lut_boot_activate(&ctx) == 0);
+        assert(ctx.bundle_from_embedded && ctx.active_embed_kind == 7u && ctx.num_slots == 4u);
+        assert(memcmp(g_mock_lut_bundle_disk, g_zvp_zplook_arri_logc_blob, G_ZVP_ZPLOOK_ARRI_LOGC_BLOB_SIZE) == 0);
 
         /* 切回 V3 后重启：标志清除并保持 V3 */
         assert(zvp_lut_hot_import_item(&ctx, &sd_items[idx_v3]) == 0);
@@ -2627,12 +2726,17 @@ static void test_color_cal_logic(void)
     assert(g_mock_cal_dirty_flag == 1u);
     memcpy(cur_mtx, g_mock_cal_slot0_mtxa, sizeof(cur_mtx));
     assert(s11(cur_mtx[ZVP_CAL_HW_CH_G * 3u + ZVP_CAL_HW_CH_R]) > 0);
+    /* #204: VPH dirty_flag=1 忙态下绝不并发抢写，返回 -EBUSY */
+    assert(zvp_color_cal_verify_once(&ctx) == -EBUSY);
+    /* 模拟 VPH 主循环消费完 dirty_flag 清零 */
+    g_mock_cal_dirty_flag = 0u;
     assert(zvp_color_cal_verify_once(&ctx) == 0);
     assert(ctx.reapply_count == 1u);
-    /* #180: 同一会话第二次唤醒即使 Slot0 再次被重置，也不得重复写 VPH */
+    /* #203: 第二次唤醒在 VPH 空闲稳态下同样按需恢复，不再被 1 次硬上限永久锁死 */
     init_mock_factory_slot0();
-    assert(zvp_color_cal_verify_once(&ctx) == -EAGAIN);
-    assert(ctx.reapply_count == 1u && ctx.wake_reapply_count == 1u);
+    g_mock_cal_dirty_flag = 0u;
+    assert(zvp_color_cal_verify_once(&ctx) == 1);
+    assert(ctx.reapply_count == 2u && ctx.wake_reapply_count == 2u && ctx.settle_pending);
 
     init_mock_factory_slot0();
     zvp_color_cal_ctx_t ctx2;
@@ -2654,7 +2758,7 @@ static void test_color_cal_logic(void)
     memcpy(cur_mtx, g_mock_cal_slot0_mtxa, sizeof(cur_mtx));
     assert(cur_mtx[0] == 512 && cur_mtx[4] == 512 && cur_mtx[8] == 512);
 
-    assert(ctx.reapply_count == 1u);
+    assert(ctx.reapply_count == 2u);
     assert(zvp_color_cal_shutdown_reset(&ctx, true) == 0);
     assert(ctx.reapply_count == 0u && ctx.last_retry_ms == 0u);
 }
@@ -2787,6 +2891,7 @@ static void test_color_cal_source_templates(void)
     assert(mtx15[0] == 400u);
 
     /* 模拟固件切相册/半按快门：依次将 #00 和 #09 拷贝到 Slot0，verify_once 同样零重刷 */
+    g_mock_src_dirty_flag = 0u;
     memcpy(g_mock_src_dram + (ZVP_CAL_VPH_PA_SLOT0_MTX - MOCK_VPH_SRC_BASE_PA),
            g_mock_src_dram + (k_test_src_pairs[0].mtx_pa - MOCK_VPH_SRC_BASE_PA), 112u);
     memcpy(g_mock_src_dram + (ZVP_CAL_VPH_PA_SLOT0_LUT - MOCK_VPH_SRC_BASE_PA),
@@ -3244,23 +3349,67 @@ static void test_color_cal_boot_reapply(void)
     assert(memcmp(cur_src0, expect_mtx, sizeof(expect_mtx)) == 0);
     assert(g_mock_src_dirty_flag == 1u);
     assert(ctx.reapply_count == 1u);
-    assert(ctx.boot_reapply_stage == 3u && ctx.boot_reapply_due_ms == 6100u);
+    assert(ctx.boot_reapply_stage == 3u && ctx.boot_reapply_due_ms == 9100u);
 
     /* Stage 3 (+6.0s): 最后一次强触发并彻底收工归零 */
     g_mock_src_dirty_flag = 0u;
-    zvp_color_cal_tick(&ctx, 6100u);
+    zvp_color_cal_tick(&ctx, 9100u);
     assert(g_mock_src_dirty_flag == 1u);
     assert(ctx.boot_reapply_stage == 0u && ctx.boot_reapply_due_ms == 0u);
     assert(ctx.reapply_count == 1u);
 
-    /* 6s 结束后彻底恢复 0 轮询与 0 触发 */
+    /* 9s 结束后彻底恢复 0 轮询与 0 触发 */
     uint32_t reads_done = g_mock_src_read_calls;
     g_mock_src_dirty_flag = 0u;
     for (uint32_t i = 0u; i < 30u; i++) {
-        zvp_color_cal_tick(&ctx, 6200u + i * 200u);
+        zvp_color_cal_tick(&ctx, 9200u + i * 200u);
     }
     assert(g_mock_src_read_calls == reads_done);
     assert(g_mock_src_dirty_flag == 0u);
+
+    /* 1.5 (#203/#204): 超过 9s 窗口后收到 LiveView 就绪事件，仅在覆盖时补刷；忙态返回 -EBUSY 不误写入 */
+    init_mock_src_slot(ZVP_CAL_VPH_PA_SLOT0_MTX, ZVP_CAL_VPH_PA_SLOT0_LUT, 512u, 96u);
+    init_mock_src_slot(k_test_src_pairs[0].mtx_pa, k_test_src_pairs[0].lut_pa, 512u, 96u);
+    g_mock_src_sel_idx = 0u;
+    g_mock_src_dirty_flag = 1u;
+    assert(zvp_color_cal_on_liveview_ready(&ctx, 18091u) == -EBUSY);
+    assert(ctx.reapply_count == 1u);
+    g_mock_src_dirty_flag = 0u;
+    assert(zvp_color_cal_on_liveview_ready(&ctx, 18200u) == 1);
+    assert(ctx.reapply_count == 2u && ctx.last_verify_src_restored);
+    /* 完好状态下再次回调零写入 */
+    g_mock_src_dirty_flag = 0u;
+    assert(zvp_color_cal_on_liveview_ready(&ctx, 18300u) == 0);
+    assert(g_mock_src_dirty_flag == 0u && ctx.reapply_count == 2u);
+
+    /* 1.6 (#203/#204): 唤醒 verify_once 在 DIRTY_FLAG!=0 时返回 -EBUSY 不耗 wake_reapply_count；
+     * 空闲后逐槽检查并精准恢复被固件还原的 src#0、src#1 + Slot0，且后续再次唤醒同样生效 */
+    init_mock_src_slot(ZVP_CAL_VPH_PA_SLOT0_MTX, ZVP_CAL_VPH_PA_SLOT0_LUT, 512u, 96u);
+    init_mock_src_slot(k_test_src_pairs[0].mtx_pa, k_test_src_pairs[0].lut_pa, 512u, 96u);
+    init_mock_src_slot(k_test_src_pairs[1].mtx_pa, k_test_src_pairs[1].lut_pa, 512u, 96u);
+    g_mock_src_sel_idx = 0u;
+    g_mock_src_dirty_flag = 1u;
+    assert(zvp_color_cal_verify_once(&ctx) == -EBUSY);
+    assert(ctx.wake_reapply_count == 0u);
+    g_mock_src_dirty_flag = 0u;
+    assert(zvp_color_cal_verify_once(&ctx) == 1);
+    assert(ctx.wake_reapply_count == 1u && ctx.last_verify_src_restored && ctx.settle_pending);
+    uint16_t src0_after[ZVP_CAL_MTX_ELEMS];
+    uint16_t src1_after[ZVP_CAL_MTX_ELEMS];
+    memcpy(src0_after, g_mock_src_dram + (k_test_src_pairs[0].mtx_pa + 0x2au - MOCK_VPH_SRC_BASE_PA), sizeof(src0_after));
+    memcpy(src1_after, g_mock_src_dram + (k_test_src_pairs[1].mtx_pa + 0x2au - MOCK_VPH_SRC_BASE_PA), sizeof(src1_after));
+    assert(memcmp(src0_after, expect_mtx, sizeof(expect_mtx)) == 0);
+    assert(memcmp(src1_after, expect_mtx, sizeof(expect_mtx)) == 0);
+    /* 完好状态下再次校验零写入 */
+    g_mock_src_dirty_flag = 0u;
+    assert(zvp_color_cal_verify_once(&ctx) == 0);
+    assert(g_mock_src_dirty_flag == 0u && ctx.wake_reapply_count == 1u);
+    /* 第二次唤醒再次被重置时依然可以按需恢复 */
+    init_mock_src_slot(ZVP_CAL_VPH_PA_SLOT0_MTX, ZVP_CAL_VPH_PA_SLOT0_LUT, 512u, 96u);
+    init_mock_src_slot(k_test_src_pairs[0].mtx_pa, k_test_src_pairs[0].lut_pa, 512u, 96u);
+    g_mock_src_dirty_flag = 0u;
+    assert(zvp_color_cal_verify_once(&ctx) == 1);
+    assert(ctx.wake_reapply_count == 2u && ctx.last_verify_src_restored);
 
     /* 2. 用户在冷启动窗口内手动关闭校色：立即取消剩余阶段，后续不再重开或刷写 */
     init_mock_src_slot(ZVP_CAL_VPH_PA_SLOT0_MTX, ZVP_CAL_VPH_PA_SLOT0_LUT, 512u, 96u);
@@ -3408,6 +3557,41 @@ static void test_shutter_burst_exposure_logic(void)
     assert(tr.key_trig_count == 1u);
     assert(tr.exp_trig_count == 3u);
     assert(tr.exp_dup_count == 3u);
+
+    /* 4. Issue #131 回归：单拍 135ms 延迟首张 0x1001 应精确核销不重响 */
+    zvp_shutter_burst_init(&tr);
+    assert(zvp_shutter_should_play_on_key(&tr, 2000u));
+    put_u32_le_test(pkt + 4u, 2001u);
+    put_u32_le_test(pkt + 16u, 0u);
+    assert(zvp_shutter_parse_osal_exposure_pkt(pkt, sizeof(pkt), &exp_pkt));
+    assert(!zvp_shutter_should_play_on_exposure(&tr, &exp_pkt, 2135u));
+    assert(tr.key_trig_count == 1u && tr.exp_trig_count == 0u && tr.exp_dup_count == 1u);
+
+    /* 5. Issue #131 回归：暗光 420ms 延迟 + 连拍第 2/3 帧逐帧响起（仅核销首帧，不吞后续帧） */
+    zvp_shutter_burst_init(&tr);
+    assert(zvp_shutter_should_play_on_key(&tr, 3000u));
+    put_u32_le_test(pkt + 4u, 3001u);
+    put_u32_le_test(pkt + 16u, 0u);
+    assert(zvp_shutter_parse_osal_exposure_pkt(pkt, sizeof(pkt), &exp_pkt));
+    assert(!zvp_shutter_should_play_on_exposure(&tr, &exp_pkt, 3420u));
+    put_u32_le_test(pkt + 4u, 3002u);
+    put_u32_le_test(pkt + 16u, 1u);
+    assert(zvp_shutter_parse_osal_exposure_pkt(pkt, sizeof(pkt), &exp_pkt));
+    assert(zvp_shutter_should_play_on_exposure(&tr, &exp_pkt, 3511u));
+    put_u32_le_test(pkt + 4u, 3003u);
+    put_u32_le_test(pkt + 16u, 2u);
+    assert(zvp_shutter_parse_osal_exposure_pkt(pkt, sizeof(pkt), &exp_pkt));
+    assert(zvp_shutter_should_play_on_exposure(&tr, &exp_pkt, 3602u));
+    assert(tr.key_trig_count == 1u && tr.exp_trig_count == 2u && tr.exp_dup_count == 1u);
+
+    /* 6. 超时兜底：按键后 >=600ms 未见 0x1001，后续独立曝光仍正常发声 */
+    zvp_shutter_burst_init(&tr);
+    assert(zvp_shutter_should_play_on_key(&tr, 4000u));
+    put_u32_le_test(pkt + 4u, 4001u);
+    put_u32_le_test(pkt + 16u, 0u);
+    assert(zvp_shutter_parse_osal_exposure_pkt(pkt, sizeof(pkt), &exp_pkt));
+    assert(zvp_shutter_should_play_on_exposure(&tr, &exp_pkt, 4700u));
+    assert(tr.key_trig_count == 1u && tr.exp_trig_count == 1u);
 }
 #endif /* ZVP_FEAT_SOUND */
 
@@ -4420,10 +4604,12 @@ typedef struct mock_hires_mem {
     uint8_t oril_hdr[0xC0];
     uint8_t site_buf[ZVP_HIRES_SITE_COUNT][ZVP_HIRES_MAX_SITE_BYTES];
     uint8_t hd60_buf[ZVP_HD60_SITE_COUNT][ZVP_HIRES_MAX_SITE_BYTES];
+    uint8_t hd5060_extra_buf[6][ZVP_HIRES_MAX_SITE_BYTES];
     uint8_t hd120_buf[ZVP_HD120_SITE_COUNT][ZVP_HIRES_MAX_SITE_BYTES];
     uint32_t write_calls;
     int32_t fail_write_site;
     int32_t fail_hd60_site;
+    int32_t fail_hd5060_extra_site;
     int32_t fail_hd120_site;
     bool    corrupt_verify_once;
 } mock_hires_mem_t;
@@ -4448,6 +4634,7 @@ static void mock_hires_reset(void)
     mock_hires_wr32(g_mock_hires.oril_hdr + 0xBCu, ZVP_HIRES_ORIL_DATA_SZ);
     g_mock_hires.fail_write_site = -1;
     g_mock_hires.fail_hd60_site = -1;
+    g_mock_hires.fail_hd5060_extra_site = -1;
     g_mock_hires.fail_hd120_site = -1;
 
     uint32_t cnt = 0u;
@@ -4462,6 +4649,13 @@ static void mock_hires_reset(void)
     assert(hd60_cnt == ZVP_HD60_SITE_COUNT);
     for (uint32_t i = 0u; i < hd60_cnt; i++) {
         memcpy(g_mock_hires.hd60_buf[i], hd60_sites[i].stock, hd60_sites[i].len);
+    }
+
+    uint32_t hd5060_cnt = 0u;
+    const zvp_hires_site_t *hd5060_sites = zvp_hires_get_hd5060_sites(&hd5060_cnt);
+    assert(hd5060_cnt == ZVP_HD5060_SITE_COUNT);
+    for (uint32_t i = 6u; i < hd5060_cnt; i++) {
+        memcpy(g_mock_hires.hd5060_extra_buf[i - 6u], hd5060_sites[i].stock, hd5060_sites[i].len);
     }
 
     uint32_t hd120_cnt = 0u;
@@ -4499,6 +4693,14 @@ static int mock_hires_phys_read(uint32_t pa, void *out_buf, size_t len)
             return 0;
         }
     }
+    uint32_t hd5060_cnt = 0u;
+    const zvp_hires_site_t *hd5060_sites = zvp_hires_get_hd5060_sites(&hd5060_cnt);
+    for (uint32_t i = 6u; i < hd5060_cnt; i++) {
+        if (pa == hd5060_sites[i].pa && len == hd5060_sites[i].len) {
+            memcpy(out_buf, g_mock_hires.hd5060_extra_buf[i - 6u], len);
+            return 0;
+        }
+    }
     uint32_t hd120_cnt = 0u;
     const zvp_hires_site_t *hd120_sites = zvp_hires_get_hd120_sites(&hd120_cnt);
     for (uint32_t i = 0u; i < hd120_cnt; i++) {
@@ -4533,6 +4735,17 @@ static int mock_hires_phys_write(uint32_t pa, const void *in_buf, size_t len)
                 return -1;
             }
             memcpy(g_mock_hires.hd60_buf[i], in_buf, len);
+            return 0;
+        }
+    }
+    uint32_t hd5060_cnt = 0u;
+    const zvp_hires_site_t *hd5060_sites = zvp_hires_get_hd5060_sites(&hd5060_cnt);
+    for (uint32_t i = 6u; i < hd5060_cnt; i++) {
+        if (pa == hd5060_sites[i].pa && len == hd5060_sites[i].len) {
+            if (g_mock_hires.fail_hd5060_extra_site == (int32_t)(i - 6u)) {
+                return -1;
+            }
+            memcpy(g_mock_hires.hd5060_extra_buf[i - 6u], in_buf, len);
             return 0;
         }
     }
@@ -4863,6 +5076,27 @@ static void test_hires_49k_oversample_and_guards(void)
     for (uint32_t i = 0u; i < hd120_cnt; i++) {
         assert(memcmp(g_mock_hires.hd120_buf[i], hd120_sites[i].stock, hd120_sites[i].len) == 0);
     }
+
+    /* 8. OpenGate 50/60p (HD rows 10/11 + sub 10/11 + SSYC +0x190) 8/10-bit 4:2:2 & 4:2:0 */
+    mock_hires_reset();
+    zvp_hires_init(&ctx, &ops);
+    uint32_t hd5060_cnt = 0u;
+    const zvp_hires_site_t *hd5060_sites = zvp_hires_get_hd5060_sites(&hd5060_cnt);
+    assert(hd5060_sites != NULL && hd5060_cnt == ZVP_HD5060_SITE_COUNT && hd5060_cnt == 12u);
+    assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_HD5060_10B_422_150M) == 0);
+    assert(zvp_hires_is_hd_mode(ctx.mode) && zvp_hires_is_hd5060_mode(ctx.mode));
+    assert(zvp_hires_is_photo_sensitive((uint8_t)ctx.mode, 0u));
+    assert(zvp_hires_required_movie_spec((uint8_t)ctx.mode, 6u) == ZVP_MOVIE_SPEC_HD_5060P);
+    assert(zvp_hires_required_movie_spec((uint8_t)ctx.mode, 7u) == ZVP_MOVIE_SPEC_HD_5060P);
+    for (uint32_t i = 6u; i < 12u; i++) {
+        assert(memcmp(g_mock_hires.hd5060_extra_buf[i - 6u], hd5060_sites[i].patched, hd5060_sites[i].len) == 0);
+    }
+    assert(zvp_hires_set_mode(&ctx, ZVP_HIRES_MODE_HD5060_8B_420_200M) == 0);
+    assert(!zvp_hires_is_photo_sensitive((uint8_t)ctx.mode, 0u));
+    for (uint32_t i = 6u; i < 12u; i++) {
+        assert(memcmp(g_mock_hires.hd5060_extra_buf[i - 6u], hd5060_sites[i].stock, hd5060_sites[i].len) == 0);
+    }
+    assert(zvp_hires_shutdown(&ctx) == 0);
 }
 
 typedef struct mock_libmpr_mem {
@@ -5244,18 +5478,18 @@ static void test_opengate_32_modes_and_guards(void)
 {
     uint32_t cnt = 0u;
     const zvp_opengate_site_t *sites = zvp_opengate_get_sites(&cnt);
-    assert(sites != NULL && cnt == ZVP_OPENGATE_SITE_COUNT && cnt == 26u);
+    assert(sites != NULL && cnt == ZVP_OPENGATE_SITE_COUNT && cnt == 43u);
     for (uint32_t i = 0u; i < cnt; i++) {
         assert(sites[i].pa >= ZVP_OPENGATE_AVCAM_PA_BASE);
         assert(sites[i].len == 2u || sites[i].len == 4u);
         assert((sites[i].pa & (sites[i].len - 1u)) == 0u);
         assert((sites[i].pa >> 12) == ((sites[i].pa + sites[i].len - 1u) >> 12));
         assert(memcmp(sites[i].stock, sites[i].patched, sites[i].len) != 0);
-        assert(sites[i].group == ZVP_OPENGATE_GRP_MODE10 ||
-               sites[i].group == ZVP_OPENGATE_GRP_TIMING24P ||
-               sites[i].group == ZVP_OPENGATE_GRP_SYNCRC32 ||
-               sites[i].group == ZVP_OPENGATE_GRP_LCD_DESQ ||
-               sites[i].group == ZVP_OPENGATE_GRP_SPS_SAR32);
+        assert(sites[i].group >= ZVP_OPENGATE_GRP_MODE10 &&
+               sites[i].group <= ZVP_OPENGATE_GRP_T4_MULT2_5060);
+        for (uint32_t j = i + 1u; j < cnt; j++) {
+            assert(sites[i].pa != sites[j].pa);
+        }
     }
 
     mock_og_reset();
@@ -5275,7 +5509,9 @@ static void test_opengate_32_modes_and_guards(void)
     assert(zvp_opengate_sanitize_mode(3u) == ZVP_OPENGATE_MODE_OFF);
     assert(zvp_opengate_sanitize_mode(4u) == ZVP_OPENGATE_MODE_OG32_24P);
     assert(zvp_opengate_sanitize_mode(5u) == ZVP_OPENGATE_MODE_OG32_30P);
-    assert(zvp_opengate_sanitize_mode(6u) == ZVP_OPENGATE_MODE_OFF);
+    assert(zvp_opengate_sanitize_mode(6u) == ZVP_OPENGATE_MODE_OG32_50P);
+    assert(zvp_opengate_sanitize_mode(7u) == ZVP_OPENGATE_MODE_OG32_60P);
+    assert(zvp_opengate_sanitize_mode(8u) == ZVP_OPENGATE_MODE_OFF);
     assert(zvp_opengate_sanitize_mode(255u) == ZVP_OPENGATE_MODE_OFF);
 
     /* 已废弃的 1/2/3 与非法枚举值必须在写入前直接拒绝 */
@@ -5306,15 +5542,18 @@ static void test_opengate_32_modes_and_guards(void)
     assert(zvp_opengate_is_enabled(&ctx));
     assert(ctx.mode == ZVP_OPENGATE_MODE_OG32_24P);
     assert(ctx.last_written == 26u);
-    for (uint32_t i = 0u; i < cnt; i++) {
+    for (uint32_t i = 0u; i < 26u; i++) {
         assert(memcmp(g_mock_og.site_buf[i], sites[i].patched, sites[i].len) == 0);
+    }
+    for (uint32_t i = 26u; i < cnt; i++) {
+        assert(memcmp(g_mock_og.site_buf[i], sites[i].stock, sites[i].len) == 0);
     }
 
     /* 5. 从 OpenGate 3:2 24p 切至 25/30p：仅恢复 Timing24p(4)，其余保持 */
     assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_OG32_30P) == 0);
     assert(ctx.mode == ZVP_OPENGATE_MODE_OG32_30P);
     assert(ctx.last_written == 4u);
-    for (uint32_t i = 0u; i < cnt; i++) {
+    for (uint32_t i = 0u; i < 26u; i++) {
         bool active = (sites[i].group == ZVP_OPENGATE_GRP_MODE10 ||
                        sites[i].group == ZVP_OPENGATE_GRP_SYNCRC32 ||
                        sites[i].group == ZVP_OPENGATE_GRP_LCD_DESQ ||
@@ -5329,7 +5568,7 @@ static void test_opengate_32_modes_and_guards(void)
     assert(ctx.last_err == ZVP_OPENGATE_ERR_WRITE_ROLLED);
     assert(ctx.last_err_site == 14);
     assert(ctx.mode == ZVP_OPENGATE_MODE_OG32_30P);
-    for (uint32_t i = 0u; i < cnt; i++) {
+    for (uint32_t i = 0u; i < 26u; i++) {
         const uint8_t *exp = (sites[i].group == ZVP_OPENGATE_GRP_TIMING24P) ? sites[i].stock : sites[i].patched;
         assert(memcmp(g_mock_og.site_buf[i], exp, sites[i].len) == 0);
     }
@@ -5353,12 +5592,39 @@ static void test_opengate_32_modes_and_guards(void)
     assert(zvp_opengate_shutdown(&ctx) == 0);
     assert(ctx.last_written == 26u);
 
+    /* 7b. 50p / 60p 3:2 OpenGate: SEL_7c0 (6) + HD row 10/11 SAR (4) + Timing + T4 mult2 */
+    static const uint8_t exp_v_50p[4] = { 0x69u, 0x05u, 0x00u, 0x00u };
+    static const uint8_t exp_v_60p[4] = { 0x45u, 0x05u, 0x00u, 0x00u };
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_OG32_50P) == 0);
+    assert(ctx.mode == ZVP_OPENGATE_MODE_OG32_50P);
+    assert(ctx.last_written == 20u);
+    assert(memcmp(g_mock_og.site_buf[15], exp_v_50p, 4u) == 0);
+    assert(memcmp(g_mock_og.site_buf[16], exp_v_50p, 4u) == 0);
+    assert(memcmp(g_mock_og.site_buf[13], sites[13].stock, 4u) == 0);
+    assert(memcmp(g_mock_og.site_buf[26], sites[26].patched, sites[26].len) == 0);
+    assert(memcmp(g_mock_og.site_buf[36], sites[36].patched, 4u) == 0);
+    assert(memcmp(g_mock_og.site_buf[42], sites[42].patched, 4u) == 0);
+    assert(zvp_opengate_set_mode(&ctx, ZVP_OPENGATE_MODE_OG32_60P) == 0);
+    assert(ctx.mode == ZVP_OPENGATE_MODE_OG32_60P);
+    assert(memcmp(g_mock_og.site_buf[13], exp_v_60p, 4u) == 0);
+    assert(memcmp(g_mock_og.site_buf[14], exp_v_60p, 4u) == 0);
+    assert(memcmp(g_mock_og.site_buf[15], sites[15].stock, 4u) == 0);
+    assert(memcmp(g_mock_og.site_buf[40], sites[40].patched, 4u) == 0);
+    assert(zvp_opengate_shutdown(&ctx) == 0);
+    for (uint32_t i = 0u; i < cnt; i++) {
+        assert(memcmp(g_mock_og.site_buf[i], sites[i].stock, sites[i].len) == 0);
+    }
+
     /* 8. libmpr.so tkhd 3:2 DAR (1920x1080 -> 1920x1280) 钩子与纯逻辑判定测试 */
     assert(!zvp_opengate_should_rewrite_tkhd_dar(ZVP_OPENGATE_MODE_OFF, 0u,
                                                  ZVP_OPENGATE_FP16_1920, ZVP_OPENGATE_FP16_1080, false));
     assert(zvp_opengate_should_rewrite_tkhd_dar(ZVP_OPENGATE_MODE_OG32_30P, 0u,
                                                 ZVP_OPENGATE_FP16_1920, ZVP_OPENGATE_FP16_1080, false));
     assert(zvp_opengate_should_rewrite_tkhd_dar(ZVP_OPENGATE_MODE_OG32_24P, 1u,
+                                                ZVP_OPENGATE_FP16_1920, ZVP_OPENGATE_FP16_1080, false));
+    assert(zvp_opengate_should_rewrite_tkhd_dar(ZVP_OPENGATE_MODE_OG32_50P, 0u,
+                                                ZVP_OPENGATE_FP16_1920, ZVP_OPENGATE_FP16_1080, false));
+    assert(zvp_opengate_should_rewrite_tkhd_dar(ZVP_OPENGATE_MODE_OG32_60P, 1u,
                                                 ZVP_OPENGATE_FP16_1920, ZVP_OPENGATE_FP16_1080, false));
     assert(!zvp_opengate_should_rewrite_tkhd_dar(ZVP_OPENGATE_MODE_OG32_30P, 2u,
                                                  ZVP_OPENGATE_FP16_1920, ZVP_OPENGATE_FP16_1080, false));

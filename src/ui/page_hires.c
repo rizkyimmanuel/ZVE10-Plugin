@@ -110,8 +110,8 @@ typedef struct zvp_imaging_ui_ctx {
     lv_obj_t *lbl_hr_head_summary;
     lv_obj_t *mode_btns[4];
     lv_obj_t *mode_lbls[4];
-    lv_obj_t *fps_btns[2];
-    lv_obj_t *fps_lbls[2];
+    lv_obj_t *fps_btns[4];
+    lv_obj_t *fps_lbls[4];
     lv_obj_t *depth_btns[2];
     lv_obj_t *depth_lbls[2];
     lv_obj_t *fmt_btns[2];
@@ -123,8 +123,8 @@ typedef struct zvp_imaging_ui_ctx {
     lv_obj_t *hd120_btns[3];
     lv_obj_t *hd120_lbls[3];
     lv_obj_t *lbl_hr_status;
-    uint8_t   pick_res;   /* 0:6K/4.9K->1080p, 1:6K/4.9K->4K, 2:合并HD */
-    uint8_t   pick_fps;   /* 0:24p, 1:25/30p */
+    uint8_t   pick_res;   /* 0:6K/4.9K->1080p, 1:6K/4.9K->4K, 2:OpenGate 3:2 */
+    uint8_t   pick_fps;   /* 0:24p, 1:25/30p, 2:50p, 3:60p */
     uint8_t   pick_depth; /* 0:10bit, 1:8bit */
     uint8_t   pick_fmt;   /* 0:422, 1:420 */
     uint8_t   pick_rate;  /* 0..3: 50/100/150/200M */
@@ -196,6 +196,17 @@ static bool hires_unpack_mode(zvp_hires_mode_t mode,
     case ZVP_HIRES_MODE_HD_10B_422_100M:r = 2u; d = 0u; f = 0u; rt = 1u; break;
     case ZVP_HIRES_MODE_HD_10B_422_150M:r = 2u; d = 0u; f = 0u; rt = 2u; break;
     case ZVP_HIRES_MODE_HD_10B_422_200M:r = 2u; d = 0u; f = 0u; rt = 3u; break;
+    case ZVP_HIRES_MODE_HD5060_8B_420_100M: r = 3u; d = 1u; f = 1u; rt = 1u; break;
+    case ZVP_HIRES_MODE_HD5060_8B_420_150M: r = 3u; d = 1u; f = 1u; rt = 2u; break;
+    case ZVP_HIRES_MODE_HD5060_8B_420_200M: r = 3u; d = 1u; f = 1u; rt = 3u; break;
+    case ZVP_HIRES_MODE_HD5060_8B_422_50M:  r = 3u; d = 1u; f = 0u; rt = 0u; break;
+    case ZVP_HIRES_MODE_HD5060_8B_422_100M: r = 3u; d = 1u; f = 0u; rt = 1u; break;
+    case ZVP_HIRES_MODE_HD5060_8B_422_150M: r = 3u; d = 1u; f = 0u; rt = 2u; break;
+    case ZVP_HIRES_MODE_HD5060_8B_422_200M: r = 3u; d = 1u; f = 0u; rt = 3u; break;
+    case ZVP_HIRES_MODE_HD5060_10B_422_50M: r = 3u; d = 0u; f = 0u; rt = 0u; break;
+    case ZVP_HIRES_MODE_HD5060_10B_422_100M:r = 3u; d = 0u; f = 0u; rt = 1u; break;
+    case ZVP_HIRES_MODE_HD5060_10B_422_150M:r = 3u; d = 0u; f = 0u; rt = 2u; break;
+    case ZVP_HIRES_MODE_HD5060_10B_422_200M:r = 3u; d = 0u; f = 0u; rt = 3u; break;
     default: return false;
     }
     if (out_res) *out_res = r;
@@ -205,10 +216,19 @@ static bool hires_unpack_mode(zvp_hires_mode_t mode,
     return true;
 }
 
+static bool hires_og_is_active_mode(zvp_opengate_mode_t m)
+{
+    return m == ZVP_OPENGATE_MODE_BINNING_24P ||
+           m == ZVP_OPENGATE_MODE_BINNING_30P ||
+           m == ZVP_OPENGATE_MODE_OG32_50P ||
+           m == ZVP_OPENGATE_MODE_OG32_60P;
+}
+
 static bool hires_binning_active(const zvp_runtime_t *rt)
 {
-    return rt && (rt->opengate.mode == ZVP_OPENGATE_MODE_BINNING_24P ||
-                  rt->opengate.mode == ZVP_OPENGATE_MODE_BINNING_30P);
+    if (!rt) return false;
+    zvp_opengate_mode_t eff_og = rt->hires_photo_suspended ? rt->og_suspended_mode : rt->opengate.mode;
+    return hires_og_is_active_mode(eff_og);
 }
 
 static zvp_hires_mode_t hires_resolve_mode(uint8_t res, uint8_t depth, uint8_t fmt, uint8_t rate)
@@ -244,12 +264,25 @@ static zvp_hires_mode_t hires_resolve_mode(uint8_t res, uint8_t depth, uint8_t f
             return (zvp_hires_mode_t)(ZVP_HIRES_MODE_HD_10B_422_50M + rate);
         }
     }
+    if (res == 3u) {
+        if (rate > 3u) return ZVP_HIRES_MODE_COUNT;
+        if (depth == 1u && fmt == 1u) {
+            if (rate == 0u) return ZVP_HIRES_MODE_OFF;
+            return (zvp_hires_mode_t)(ZVP_HIRES_MODE_HD5060_8B_420_100M + (rate - 1u));
+        }
+        if (depth == 1u && fmt == 0u) {
+            return (zvp_hires_mode_t)(ZVP_HIRES_MODE_HD5060_8B_422_50M + rate);
+        }
+        if (depth == 0u && fmt == 0u) {
+            return (zvp_hires_mode_t)(ZVP_HIRES_MODE_HD5060_10B_422_50M + rate);
+        }
+    }
     return ZVP_HIRES_MODE_COUNT;
 }
 
 static bool hires_depth_supported(uint8_t res, uint8_t d)
 {
-    return (res == 0u || res == 2u) ? (d <= 1u) : (d == 1u);
+    return (res == 0u || res == 2u || res == 3u) ? (d <= 1u) : (d == 1u);
 }
 
 static bool hires_fmt_supported(uint8_t res, uint8_t f)
@@ -261,7 +294,7 @@ static bool hires_fmt_supported(uint8_t res, uint8_t f)
 
 static bool hires_rate_supported(uint8_t res, uint8_t r)
 {
-    if (res == 2u) return r <= 3u;
+    if (res == 2u || res == 3u) return r <= 3u;
     if (res == 0u) return r >= 1u && r <= 3u;
     return r == 2u || r == 3u;
 }
@@ -280,10 +313,13 @@ static void sync_picker_from_rt(const zvp_runtime_t *rt)
     zvp_opengate_mode_t eff_og = rt->hires_photo_suspended ? rt->og_suspended_mode : rt->opengate.mode;
     uint8_t r = 0u, d = 0u, f = 0u, rt_i = 2u;
     bool unpacked = hires_unpack_mode(eff_hr, &r, &d, &f, &rt_i);
-    if (eff_og == ZVP_OPENGATE_MODE_BINNING_24P || eff_og == ZVP_OPENGATE_MODE_BINNING_30P) {
+    if (hires_og_is_active_mode(eff_og)) {
         s_img.pick_res = 2u;
-        s_img.pick_fps = (eff_og == ZVP_OPENGATE_MODE_BINNING_24P) ? 0u : 1u;
-        if (unpacked && r == 2u) {
+        if (eff_og == ZVP_OPENGATE_MODE_BINNING_24P) s_img.pick_fps = 0u;
+        else if (eff_og == ZVP_OPENGATE_MODE_BINNING_30P) s_img.pick_fps = 1u;
+        else if (eff_og == ZVP_OPENGATE_MODE_OG32_50P) s_img.pick_fps = 2u;
+        else s_img.pick_fps = 3u;
+        if (unpacked && (r == 2u || r == 3u)) {
             s_img.pick_depth = d;
             s_img.pick_fmt = f;
             s_img.pick_rate = rt_i;
@@ -293,7 +329,7 @@ static void sync_picker_from_rt(const zvp_runtime_t *rt)
             s_img.pick_rate = 0u;
         }
     } else if (unpacked) {
-        s_img.pick_res = r;
+        s_img.pick_res = (r == 3u) ? 2u : r;
         s_img.pick_depth = d;
         s_img.pick_fmt = f;
         s_img.pick_rate = rt_i;
@@ -424,8 +460,20 @@ static void trigger_hires_select_mode(zvp_runtime_t *rt, zvp_hires_mode_t mode, 
     zvp_ui_refresh(&rt->ui);
 }
 
-static void set_opengate_sync_fail_status(int rc)
+static void set_opengate_sync_fail_status(int rc, uint8_t fps)
 {
+    if (fps >= 2u) {
+        snprintf(s_img.status_override, sizeof(s_img.status_override),
+                 ZVP_TR("50/60p 需相机菜单先选 XAVC S HD (rc=%d)",
+                        "50/60p requires camera menu XAVC S HD (rc=%d)",
+                        "50/60p cần Menu máy ảnh XAVC S HD (rc=%d)",
+                        "50/60p: 本体側を XAVC S HD へ (rc=%d)",
+                        "50/60p ต้องเลือก XAVC S HD ที่เมนูกล้อง (rc=%d)",
+                        "50/60p perlu menu XAVC S HD kamera (rc=%d)",
+                        "50/60p 需相機選單先選 XAVC S HD (rc=%d)"),
+                 rc);
+        return;
+    }
     snprintf(s_img.status_override, sizeof(s_img.status_override),
              ZVP_TR("OpenGate 需原厂 HD (rc=%d)",
                     "OpenGate needs stock HD (rc=%d)",
@@ -441,9 +489,10 @@ static void trigger_binning_combo_apply(zvp_runtime_t *rt, uint8_t fps,
                                         zvp_hires_mode_t target_hd, const char *src)
 {
     if (!rt || (uint32_t)target_hd >= ZVP_HIRES_MODE_COUNT) return;
-    zvp_opengate_mode_t og_target = (fps == 0u)
-                                        ? ZVP_OPENGATE_MODE_OG32_24P
-                                        : ZVP_OPENGATE_MODE_OG32_30P;
+    zvp_opengate_mode_t og_target = ZVP_OPENGATE_MODE_OG32_30P;
+    if (fps == 0u) og_target = ZVP_OPENGATE_MODE_OG32_24P;
+    else if (fps == 2u) og_target = ZVP_OPENGATE_MODE_OG32_50P;
+    else if (fps == 3u) og_target = ZVP_OPENGATE_MODE_OG32_60P;
     bool photo_known = false;
     bool in_photo = zvp_bridge_is_photo_or_non_movie(&photo_known);
     if (photo_known && in_photo) {
@@ -517,7 +566,7 @@ static void trigger_binning_combo_apply(zvp_runtime_t *rt, uint8_t fps,
         if (prev_active) {
             (void)zvp_bridge_sync_movie_rec_preset(prev_spec);
         }
-        set_opengate_sync_fail_status(sync_rc);
+        set_opengate_sync_fail_status(sync_rc, fps);
         zvp_logf("[opengate] blocked(%s): HD sync rc=%d target_hd=%u og=%u spec=%u",
                  src ? src : "?", sync_rc, (unsigned)target_hd,
                  (unsigned)og_target, (unsigned)want_spec);
@@ -585,7 +634,8 @@ static void hires_pick_mode_cat(zvp_runtime_t *rt, uint8_t cat_idx, const char *
     } else {
         if (s_img.pick_depth == 0u && s_img.pick_fmt == 1u) s_img.pick_fmt = 0u;
     }
-    zvp_hires_mode_t m = hires_resolve_mode(s_img.pick_res, s_img.pick_depth,
+    uint8_t resolve_res = (s_img.pick_res == 2u && s_img.pick_fps >= 2u) ? 3u : s_img.pick_res;
+    zvp_hires_mode_t m = hires_resolve_mode(resolve_res, s_img.pick_depth,
                                             s_img.pick_fmt, s_img.pick_rate);
     if (m < ZVP_HIRES_MODE_COUNT) {
         if (s_img.pick_res == 2u) {
@@ -663,7 +713,7 @@ static void hires_pick_param(zvp_runtime_t *rt, uint8_t group, uint8_t idx, cons
     }
     uint8_t res = (s_img.pick_res <= 2u) ? s_img.pick_res : 0u;
     bool sup = false;
-    if (group == 3u) sup = (res == 2u && idx <= 1u);
+    if (group == 3u) sup = (res == 2u && idx <= 3u);
     else if (group == 0u) sup = hires_depth_supported(res, idx);
     else if (group == 1u) sup = hires_fmt_supported(res, idx);
     else if (group == 2u) sup = hires_rate_supported(res, idx);
@@ -673,7 +723,10 @@ static void hires_pick_param(zvp_runtime_t *rt, uint8_t group, uint8_t idx, cons
     }
     s_img.status_override[0] = '\0';
     if (group == 3u) {
-        s_img.pick_fps = idx & 1u;
+        s_img.pick_fps = (idx <= 3u) ? idx : 1u;
+        if (s_img.fps_btns[s_img.pick_fps]) {
+            zvp_ui_set_focus_obj(&rt->ui, s_img.fps_btns[s_img.pick_fps]);
+        }
     } else if (group == 0u) {
         s_img.pick_depth = idx & 1u;
         if (res == 2u && s_img.pick_depth == 0u && s_img.pick_fmt == 1u) {
@@ -698,7 +751,8 @@ static void hires_pick_param(zvp_runtime_t *rt, uint8_t group, uint8_t idx, cons
         s_img.pick_rate = (idx <= 3u) ? idx : 1u;
     }
 
-    zvp_hires_mode_t m = hires_resolve_mode(res, s_img.pick_depth, s_img.pick_fmt, s_img.pick_rate);
+    uint8_t resolve_res = (res == 2u && s_img.pick_fps >= 2u) ? 3u : res;
+    zvp_hires_mode_t m = hires_resolve_mode(resolve_res, s_img.pick_depth, s_img.pick_fmt, s_img.pick_rate);
     if (m < ZVP_HIRES_MODE_COUNT) {
         if (res == 2u) {
             trigger_binning_combo_apply(rt, s_img.pick_fps, m, src);
@@ -799,10 +853,11 @@ static void imaging_enter_subpage(zvp_ui_t *ui, zvp_img_sub_t sub)
     } else if (sub == ZVP_IMG_SUB_HIRES) {
         uint8_t act_cat = 0u;
         if (rt) {
+            zvp_hires_mode_t eff_hr = rt->hires_photo_suspended ? rt->hires_suspended_mode : rt->hires.mode;
             if (hires_binning_active(rt)) act_cat = 3u;
-            else if (rt->hires.mode == ZVP_HIRES_MODE_49K_4K_150M ||
-                     rt->hires.mode == ZVP_HIRES_MODE_49K_4K_200M) act_cat = 2u;
-            else if (rt->hires.mode != ZVP_HIRES_MODE_OFF) act_cat = 1u;
+            else if (eff_hr == ZVP_HIRES_MODE_49K_4K_150M ||
+                     eff_hr == ZVP_HIRES_MODE_49K_4K_200M) act_cat = 2u;
+            else if (eff_hr != ZVP_HIRES_MODE_OFF) act_cat = 1u;
         }
         zvp_ui_set_focus_obj(ui, s_img.mode_btns[act_cat]);
 #endif
@@ -988,15 +1043,17 @@ static void on_hires_badge_clicked(lv_event_t *e)
     }
     uint8_t restore_hd60 = s_img.last_hd60_rate;
     uint8_t restore_hd120 = s_img.last_hd120_rate;
-    if (s_img.last_og_mode == ZVP_OPENGATE_MODE_BINNING_24P ||
-        s_img.last_og_mode == ZVP_OPENGATE_MODE_BINNING_30P) {
-        uint8_t fps = (s_img.last_og_mode == ZVP_OPENGATE_MODE_BINNING_24P) ? 0u : 1u;
-        zvp_hires_mode_t hd = (s_img.last_hires_mode > ZVP_HIRES_MODE_OFF &&
-                               s_img.last_hires_mode < ZVP_HIRES_MODE_COUNT)
+    if (hires_og_is_active_mode(s_img.last_og_mode)) {
+        uint8_t fps = (s_img.last_og_mode == ZVP_OPENGATE_MODE_BINNING_24P) ? 0u
+                    : (s_img.last_og_mode == ZVP_OPENGATE_MODE_OG32_50P)    ? 2u
+                    : (s_img.last_og_mode == ZVP_OPENGATE_MODE_OG32_60P)    ? 3u
+                                                                            : 1u;
+        zvp_hires_mode_t hd = (s_img.last_hires_mode < ZVP_HIRES_MODE_COUNT)
                                   ? s_img.last_hires_mode
-                                  : ZVP_HIRES_MODE_HD_8B_420_100M;
+                                  : ((fps >= 2u) ? ZVP_HIRES_MODE_HD5060_8B_420_100M
+                                                 : ZVP_HIRES_MODE_HD_8B_420_100M);
         trigger_binning_combo_apply(rt, fps, hd, "bento_badge");
-        if (restore_hd60 != 0u) trigger_hd60_tier_set(rt, restore_hd60, "bento_badge");
+        if (restore_hd60 != 0u && fps < 2u) trigger_hd60_tier_set(rt, restore_hd60, "bento_badge");
         if (restore_hd120 != 0u) trigger_hd120_tier_set(rt, restore_hd120, "bento_badge");
         return;
     }
@@ -1941,8 +1998,11 @@ static void imaging_build(zvp_ui_t *ui, lv_obj_t *page)
     lv_obj_set_style_bg_color(mat_box, ZVP_COLOR_M1_CARD, 0);
 
     lv_obj_t *r_fps = make_matrix_row(mat_box, 5, ZVP_TR("帧率时序", "Framerate", "Khung hình", "フレームレート", "เฟรมเรต", "Framerate", "幀率時序"));
-    s_img.fps_btns[0] = make_matrix_btn(r_fps, 96, 240, "24p",    (3u << 8u) | 0u, &s_img.fps_lbls[0]);
-    s_img.fps_btns[1] = make_matrix_btn(r_fps, 346, 240, "25/30p", (3u << 8u) | 1u, &s_img.fps_lbls[1]);
+    static const char *const k_fps_txts[4] = { "24p", "25/30p", "50p", "60p" };
+    for (int i = 0; i < 4; ++i) {
+        s_img.fps_btns[i] = make_matrix_btn(r_fps, 96 + i * 123, 118, k_fps_txts[i],
+                                            (3u << 8u) | (uint32_t)i, &s_img.fps_lbls[i]);
+    }
 
     lv_obj_t *r_dep = make_matrix_row(mat_box, 41, ZVP_TR("位深", "Bit Depth", "Độ sâu", "ビット深度", "ความลึกบิต", "Bit Depth", "位深"));
     s_img.depth_btns[0] = make_matrix_btn(r_dep, 96, 240, "10bit", (0u << 8u) | 0u, &s_img.depth_lbls[0]);
@@ -2271,10 +2331,14 @@ static void imaging_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt)
             snprintf(hr_sum, sizeof(hr_sum), "1080p 100/120p · %s", k_120_txt[hd120_r]);
         }
     } else if (bin_on) {
-        const char *fps_s = (eff_og == ZVP_OPENGATE_MODE_BINNING_24P) ? "24p" : "30p";
-        uint8_t bd = (hires_on && cur_res == 2u) ? cur_depth : 1u;
-        uint8_t bf = (hires_on && cur_res == 2u) ? cur_fmt : 1u;
-        uint8_t br = (hires_on && cur_res == 2u) ? cur_rate : 0u;
+        const char *fps_s = (eff_og == ZVP_OPENGATE_MODE_BINNING_24P) ? "24p"
+                          : (eff_og == ZVP_OPENGATE_MODE_OG32_50P)    ? "50p"
+                          : (eff_og == ZVP_OPENGATE_MODE_OG32_60P)    ? "60p"
+                                                                      : "30p";
+        bool hd_unpacked = hires_on && (cur_res == 2u || cur_res == 3u);
+        uint8_t bd = hd_unpacked ? cur_depth : 1u;
+        uint8_t bf = hd_unpacked ? cur_fmt : 1u;
+        uint8_t br = hd_unpacked ? cur_rate : 0u;
         snprintf(hr_sum, sizeof(hr_sum), "OpenGate 3:2 %s · %s %s %s%s%s",
                  fps_s, k_d_txt[bd & 1u], k_f_txt[bf & 1u], k_r_txt[br & 3u],
                  hd_extra, paused_tag);
@@ -2644,8 +2708,11 @@ static void imaging_refresh(zvp_ui_t *ui, const zvp_runtime_t *rt)
 
         bool matrix_active = !is_off;
         uint8_t res = s_img.pick_res;
-        style_matrix_opt(s_img.fps_btns[0], s_img.fps_lbls[0], matrix_active && (res == 2u), matrix_active && (res == 2u) && s_img.pick_fps == 0u);
-        style_matrix_opt(s_img.fps_btns[1], s_img.fps_lbls[1], matrix_active && (res == 2u), matrix_active && (res == 2u) && s_img.pick_fps == 1u);
+        for (uint8_t f = 0u; f < 4u; ++f) {
+            style_matrix_opt(s_img.fps_btns[f], s_img.fps_lbls[f],
+                             matrix_active && (res == 2u),
+                             matrix_active && (res == 2u) && s_img.pick_fps == f);
+        }
 
         style_matrix_opt(s_img.depth_btns[0], s_img.depth_lbls[0], matrix_active && hires_depth_supported(res, 0u), matrix_active && s_img.pick_depth == 0u);
         style_matrix_opt(s_img.depth_btns[1], s_img.depth_lbls[1], matrix_active && hires_depth_supported(res, 1u), matrix_active && s_img.pick_depth == 1u);
@@ -2755,7 +2822,7 @@ static bool hires_matrix_item_enabled(int row, int col, uint8_t res, bool matrix
     if (row == 5) return col < 4;
     if (row == 6) return col < 3;
     if (!matrix_active) return false;
-    if (row == 1) return (res == 2u) && (col < 2);
+    if (row == 1) return (res == 2u) && (col < 4);
     if (row == 2) return (col < 2) && hires_depth_supported(res, (uint8_t)col);
     if (row == 3) return (col < 2) && hires_fmt_supported(res, (uint8_t)col);
     if (row == 4) return (col < 4) && hires_rate_supported(res, (uint8_t)col);
@@ -2765,7 +2832,7 @@ static bool hires_matrix_item_enabled(int row, int col, uint8_t res, bool matrix
 static lv_obj_t *hires_matrix_btn_at(int row, int col)
 {
     if (row == 0 && col >= 0 && col < 4) return s_img.mode_btns[col];
-    if (row == 1 && col >= 0 && col < 2) return s_img.fps_btns[col];
+    if (row == 1 && col >= 0 && col < 4) return s_img.fps_btns[col];
     if (row == 2 && col >= 0 && col < 2) return s_img.depth_btns[col];
     if (row == 3 && col >= 0 && col < 2) return s_img.fmt_btns[col];
     if (row == 4 && col >= 0 && col < 4) return s_img.rate_btns[col];
@@ -2792,6 +2859,7 @@ static bool hires_subpage_on_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t act_m
     int cur_r = -1, cur_c = 0;
     for (int c = 0; c < 4; ++c) {
         if (cur == s_img.mode_btns[c]) { cur_r = 0; cur_c = c; }
+        if (cur == s_img.fps_btns[c])  { cur_r = 1; cur_c = c; }
         if (cur == s_img.rate_btns[c]) { cur_r = 4; cur_c = c; }
         if (cur == s_img.hd60_btns[c]) { cur_r = 5; cur_c = c; }
     }
@@ -2799,7 +2867,6 @@ static bool hires_subpage_on_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t act_m
         if (cur == s_img.hd120_btns[c]) { cur_r = 6; cur_c = c; }
     }
     for (int c = 0; c < 2; ++c) {
-        if (cur == s_img.fps_btns[c])   { cur_r = 1; cur_c = c; }
         if (cur == s_img.depth_btns[c]) { cur_r = 2; cur_c = c; }
         if (cur == s_img.fmt_btns[c])   { cur_r = 3; cur_c = c; }
     }
@@ -2824,7 +2891,7 @@ static bool hires_subpage_on_key(zvp_ui_t *ui, zvp_runtime_t *rt, uint32_t act_m
         return true;
     }
 
-    static const int k_row_cols[7] = { 4, 2, 2, 2, 4, 4, 3 };
+    static const int k_row_cols[7] = { 4, 4, 2, 2, 4, 4, 3 };
     if (act_mask & (ZVP_ACT_NAV_LEFT | ZVP_ACT_DIAL_PREV)) {
         for (int c = cur_c - 1; c >= 0; --c) {
             if (hires_matrix_item_enabled(cur_r, c, res, matrix_active)) {

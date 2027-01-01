@@ -185,6 +185,29 @@ static const zvp_hires_site_t k_hires_sites[ZVP_HIRES_SITE_COUNT] = {
     }
 };
 
+/* OpenGate 50p/60p extended sites (HD rows 10/11 + sub 10/11 + .bss SSYC +0x190 1920x1080) */
+static const zvp_hires_site_t k_hd5060_sites[ZVP_HD5060_SITE_COUNT] = {
+    /* 0..2. HD row 10 (59.94p @ 0x03E8AA08): slices 4->8, profile, rate */
+    { 0x03E8AA28u,  4u, { 0x3Cu, 0x00u, 0x00u, 0x04u }, { 0x3Cu, 0x00u, 0x00u, 0x08u } },
+    { 0x03E8AA2Du,  6u, { 0x64u, 0x2Au, 0x01u, 0x00u, 0x05u, 0x07u }, HIRES_PROF_10B422 },
+    { 0x03E8AA40u, 20u, HIRES_W50_BYTES, HIRES_W100_BYTES },
+
+    /* 3..5. HD row 11 (50p @ 0x03E8AA6C): slices 4->8, profile, rate */
+    { 0x03E8AA8Cu,  4u, { 0x30u, 0x00u, 0x00u, 0x04u }, { 0x30u, 0x00u, 0x00u, 0x08u } },
+    { 0x03E8AA91u,  6u, { 0x64u, 0x2Au, 0x01u, 0x00u, 0x05u, 0x07u }, HIRES_PROF_10B422 },
+    { 0x03E8AAA4u, 20u, HIRES_W50_BYTES, HIRES_W100_BYTES },
+
+    /* 6..7. Sub table rows 10/11 +0x1d (59.94p / 50p) */
+    { 0x03E8F150u,  6u, HIRES_SUB_STK, HIRES_SUB_10B422 },
+    { 0x03E8F178u,  6u, HIRES_SUB_STK, HIRES_SUB_10B422 },
+
+    /* 8..11. .bss SSYC r2==0 case 2/3 1920x1080 (+0x190 & +0x1B4: 0x295->0x2d9, comp 1->0) */
+    { 0x043BB770u,  4u, { 0x95u, 0x02u, 0x00u, 0x00u }, { 0xD9u, 0x02u, 0x00u, 0x00u } },
+    { 0x043BB774u,  1u, { 0x01u }, { 0x00u } },
+    { 0x043BB794u,  4u, { 0x95u, 0x02u, 0x00u, 0x00u }, { 0xD9u, 0x02u, 0x00u, 0x00u } },
+    { 0x043BB798u,  1u, { 0x01u }, { 0x00u } }
+};
+
 /* 1080p 50p/60p (HD rows 10/11: 59.94p / 50p) 50M -> 100M / 150M / 200M (High@L5.1, 8 slices) */
 static const zvp_hires_site_t k_hd60_sites[ZVP_HD60_SITE_COUNT] = {
     /* 0..2. HD row 10 (1080p 59.94p @ 0x03E8AA08): slices 4->8, L4.2->L5.1, 50M->100M+ */
@@ -228,6 +251,7 @@ static const uint8_t k_rate20_tiers[4][20] = {
 
 typedef struct hires_mode_desc {
     bool    is_hd;
+    bool    is_hd5060;
     bool    is_4k_out;
     bool    is_10b;
     bool    is_422;
@@ -237,26 +261,37 @@ typedef struct hires_mode_desc {
 static bool hires_describe_mode(zvp_hires_mode_t mode, hires_mode_desc_t *out)
 {
     static const hires_mode_desc_t k_tbl[ZVP_HIRES_MODE_COUNT] = {
-        /* OFF */           { false, false, false, false, 0u },
-        /* 49K_100M */      { false, false, true,  true,  1u },
-        /* 49K_150M */      { false, false, true,  true,  2u },
-        /* 49K_4K_150M */   { false, true,  false, false, 2u },
-        /* 49K_200M */      { false, false, true,  true,  3u },
-        /* 49K_8B_100M */   { false, false, false, true,  1u },
-        /* 49K_8B_150M */   { false, false, false, true,  2u },
-        /* 49K_8B_200M */   { false, false, false, true,  3u },
-        /* HD_8B_420_100 */ { true,  false, false, false, 1u },
-        /* HD_8B_420_150 */ { true,  false, false, false, 2u },
-        /* HD_8B_420_200 */ { true,  false, false, false, 3u },
-        /* HD_8B_422_50 */  { true,  false, false, true,  0u },
-        /* HD_8B_422_100 */ { true,  false, false, true,  1u },
-        /* HD_8B_422_150 */ { true,  false, false, true,  2u },
-        /* HD_8B_422_200 */ { true,  false, false, true,  3u },
-        /* HD_10B_422_50 */ { true,  false, true,  true,  0u },
-        /* HD_10B_422_100 */{ true,  false, true,  true,  1u },
-        /* HD_10B_422_150 */{ true,  false, true,  true,  2u },
-        /* HD_10B_422_200 */{ true,  false, true,  true,  3u },
-        /* 49K_4K_200M */   { false, true,  false, false, 3u }
+        /* OFF */                { false, false, false, false, false, 0u },
+        /* 49K_100M */           { false, false, false, true,  true,  1u },
+        /* 49K_150M */           { false, false, false, true,  true,  2u },
+        /* 49K_4K_150M */        { false, false, true,  false, false, 2u },
+        /* 49K_200M */           { false, false, false, true,  true,  3u },
+        /* 49K_8B_100M */        { false, false, false, false, true,  1u },
+        /* 49K_8B_150M */        { false, false, false, false, true,  2u },
+        /* 49K_8B_200M */        { false, false, false, false, true,  3u },
+        /* HD_8B_420_100 */      { true,  false, false, false, false, 1u },
+        /* HD_8B_420_150 */      { true,  false, false, false, false, 2u },
+        /* HD_8B_420_200 */      { true,  false, false, false, false, 3u },
+        /* HD_8B_422_50 */       { true,  false, false, false, true,  0u },
+        /* HD_8B_422_100 */      { true,  false, false, false, true,  1u },
+        /* HD_8B_422_150 */      { true,  false, false, false, true,  2u },
+        /* HD_8B_422_200 */      { true,  false, false, false, true,  3u },
+        /* HD_10B_422_50 */      { true,  false, false, true,  true,  0u },
+        /* HD_10B_422_100 */     { true,  false, false, true,  true,  1u },
+        /* HD_10B_422_150 */     { true,  false, false, true,  true,  2u },
+        /* HD_10B_422_200 */     { true,  false, false, true,  true,  3u },
+        /* 49K_4K_200M */        { false, false, true,  false, false, 3u },
+        /* HD5060_8B_420_100 */  { true,  true,  false, false, false, 1u },
+        /* HD5060_8B_420_150 */  { true,  true,  false, false, false, 2u },
+        /* HD5060_8B_420_200 */  { true,  true,  false, false, false, 3u },
+        /* HD5060_8B_422_50 */   { true,  true,  false, false, true,  0u },
+        /* HD5060_8B_422_100 */  { true,  true,  false, false, true,  1u },
+        /* HD5060_8B_422_150 */  { true,  true,  false, false, true,  2u },
+        /* HD5060_8B_422_200 */  { true,  true,  false, false, true,  3u },
+        /* HD5060_10B_422_50 */  { true,  true,  false, true,  true,  0u },
+        /* HD5060_10B_422_100 */ { true,  true,  false, true,  true,  1u },
+        /* HD5060_10B_422_150 */ { true,  true,  false, true,  true,  2u },
+        /* HD5060_10B_422_200 */ { true,  true,  false, true,  true,  3u }
     };
     if ((uint32_t)mode >= ZVP_HIRES_MODE_COUNT) {
         return false;
@@ -463,6 +498,14 @@ const zvp_hires_site_t *zvp_hires_get_hd60_sites(uint32_t *out_count)
     return k_hd60_sites;
 }
 
+const zvp_hires_site_t *zvp_hires_get_hd5060_sites(uint32_t *out_count)
+{
+    if (out_count) {
+        *out_count = ZVP_HD5060_SITE_COUNT;
+    }
+    return k_hd5060_sites;
+}
+
 const zvp_hires_site_t *zvp_hires_get_hd120_sites(uint32_t *out_count)
 {
     if (out_count) {
@@ -543,6 +586,30 @@ static const uint8_t *hires_want_bytes(const zvp_hires_site_t *s,
         }
         if (hires_site_is_4k_extra_rate20(idx)) {
             return k_rate20_tiers[d.tier];
+        }
+        return s->stock;
+    }
+
+    /* HD 50/60p 模式不改写 HD rows 12..14；8-bit 4:2:0 亦不改写核心与 SSYC 位点 */
+    if (d.is_hd5060) {
+        if (!d.is_422) {
+            return s->stock;
+        }
+        uint8_t k4_tier = (d.tier == 0u) ? 1u : d.tier;
+        if (idx <= 5u || idx == ZVP_HIRES_MP4_DIM_SITE || hires_site_is_ssyc_hd(idx)) {
+            return s->patched;
+        }
+        if (idx == 6u || hires_site_is_4k_extra_prof(idx)) {
+            return d.is_10b ? k_prof_10b422 : k_prof_8b422;
+        }
+        if (idx == 10u || hires_site_is_4k_extra_sub(idx)) {
+            return d.is_10b ? k_sub_10b422 : k_sub_8b422;
+        }
+        if (idx == 7u || idx == 8u || idx == 9u) {
+            return hires_row0_rate_want(idx, k4_tier, s);
+        }
+        if (hires_site_is_4k_extra_rate20(idx)) {
+            return k_rate20_tiers[k4_tier];
         }
         return s->stock;
     }
@@ -655,6 +722,58 @@ static void hires_rollback_written(zvp_hires_ctx_t *ctx,
              (unsigned)fail_idx);
 }
 
+static bool hd5060_site_bytes_valid(const zvp_hires_site_t *s, uint32_t idx, const uint8_t *buf)
+{
+    if (memcmp(buf, s->stock, s->len) == 0 || memcmp(buf, s->patched, s->len) == 0) {
+        return true;
+    }
+    if (idx == 1u || idx == 4u) {
+        return memcmp(buf, k_prof_8b422, 6u) == 0 ||
+               memcmp(buf, k_prof_420_l51, 6u) == 0 ||
+               memcmp(buf, k_prof_10b422, 6u) == 0;
+    }
+    if (idx == 6u || idx == 7u) {
+        return memcmp(buf, k_sub_8b422, 6u) == 0 ||
+               memcmp(buf, k_sub_10b422, 6u) == 0;
+    }
+    if ((idx == 2u || idx == 5u) && s->len == 20u) {
+        for (uint32_t t = 0u; t < 4u; t++) {
+            if (memcmp(buf, k_rate20_tiers[t], 20u) == 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static const uint8_t *hd5060_want_bytes(const zvp_hires_site_t *s,
+                                        uint32_t idx,
+                                        zvp_hires_mode_t mode)
+{
+    hires_mode_desc_t d;
+    if (mode == ZVP_HIRES_MODE_OFF || !hires_describe_mode(mode, &d) || !d.is_hd5060) {
+        return s->stock;
+    }
+    if (idx == 0u || idx == 3u) {
+        return s->patched;
+    }
+    if (idx == 1u || idx == 4u) {
+        if (!d.is_422) return k_prof_420_l51;
+        return d.is_10b ? k_prof_10b422 : k_prof_8b422;
+    }
+    if (idx == 2u || idx == 5u) {
+        return k_rate20_tiers[d.tier];
+    }
+    if (idx == 6u || idx == 7u) {
+        if (!d.is_422) return s->stock;
+        return d.is_10b ? k_sub_10b422 : k_sub_8b422;
+    }
+    if (idx >= 8u && idx <= 11u) {
+        return d.is_422 ? s->patched : s->stock;
+    }
+    return s->stock;
+}
+
 int zvp_hires_set_mode(zvp_hires_ctx_t *ctx, zvp_hires_mode_t mode)
 {
     if (!ctx || !ctx->initialized || (uint32_t)mode >= ZVP_HIRES_MODE_COUNT) {
@@ -665,11 +784,23 @@ int zvp_hires_set_mode(zvp_hires_ctx_t *ctx, zvp_hires_mode_t mode)
         return rrc;
     }
 
+    hires_mode_desc_t d_new = { 0 };
+    hires_mode_desc_t d_old = { 0 };
+    (void)hires_describe_mode(mode, &d_new);
+    (void)hires_describe_mode(ctx->mode, &d_old);
+    bool touch_hd5060 = d_new.is_hd5060 || d_old.is_hd5060;
+    bool touch_ssyc_5060 = (d_new.is_hd5060 && d_new.is_422) ||
+                           (d_old.is_hd5060 && d_old.is_422);
+
     /* SSYC HD .bss 槽仅在进入或退出 HD 4:2:2 模式时校验与改写 */
     bool touch_ssyc_hd = hires_mode_uses_ssyc_hd(mode) || hires_mode_uses_ssyc_hd(ctx->mode);
     uint8_t prev_snap[ZVP_HIRES_SITE_COUNT][ZVP_HIRES_MAX_SITE_BYTES];
     bool site_checked[ZVP_HIRES_SITE_COUNT];
     memset(site_checked, 0, sizeof(site_checked));
+
+    uint8_t prev_5060[ZVP_HD5060_SITE_COUNT][ZVP_HIRES_MAX_SITE_BYTES];
+    bool checked_5060[ZVP_HD5060_SITE_COUNT];
+    memset(checked_5060, 0, sizeof(checked_5060));
 
     for (uint32_t i = 0u; i < ZVP_HIRES_SITE_COUNT; i++) {
         const zvp_hires_site_t *s = &k_hires_sites[i];
@@ -689,6 +820,26 @@ int zvp_hires_set_mode(zvp_hires_ctx_t *ctx, zvp_hires_mode_t mode)
         site_checked[i] = true;
     }
 
+    if (touch_hd5060) {
+        for (uint32_t i = 0u; i < ZVP_HD5060_SITE_COUNT; i++) {
+            if (i >= 8u && !touch_ssyc_5060) {
+                continue;
+            }
+            const zvp_hires_site_t *s = &k_hd5060_sites[i];
+            if (s->len == 0u || s->len > ZVP_HIRES_MAX_SITE_BYTES ||
+                ctx->ops.phys_read(s->pa, prev_5060[i], s->len) != 0 ||
+                !hd5060_site_bytes_valid(s, i, prev_5060[i])) {
+                ctx->last_err = ZVP_HIRES_ERR_PREFLIGHT;
+                ctx->last_err_site = (int32_t)(ZVP_HIRES_SITE_COUNT + i);
+                snprintf(ctx->status_msg, sizeof(ctx->status_msg),
+                         ZVP_TR("预检字节不匹配 (#%d)，已拒写", "Preflight mismatch (#%d)", "Sai dữ liệu ban đầu (#%d)", "事前検証不一致 (#%d)", "ตรวจสอบไม่ผ่าน (#%d)", "Preflight gagal (#%d)", "預檢位元組不匹配 (#%d)，已拒寫"),
+                         (int)(ZVP_HIRES_SITE_COUNT + i));
+                return -EFAULT;
+            }
+            checked_5060[i] = true;
+        }
+    }
+
     uint32_t written = 0u;
     for (uint32_t i = 0u; i < ZVP_HIRES_SITE_COUNT; i++) {
         if (!site_checked[i]) {
@@ -704,6 +855,32 @@ int zvp_hires_set_mode(zvp_hires_ctx_t *ctx, zvp_hires_mode_t mode)
         }
         if (changed) {
             written++;
+        }
+    }
+
+    if (touch_hd5060) {
+        for (uint32_t i = 0u; i < ZVP_HD5060_SITE_COUNT; i++) {
+            if (!checked_5060[i]) {
+                continue;
+            }
+            const zvp_hires_site_t *s = &k_hd5060_sites[i];
+            const uint8_t *want = hd5060_want_bytes(s, i, mode);
+            bool changed = false;
+            int wrc = write_and_verify_site(ctx, s, want, &changed);
+            if (wrc != 0) {
+                hires_rollback_written(ctx, k_hires_sites, prev_snap, site_checked,
+                                       (int32_t)ZVP_HIRES_SITE_COUNT - 1, written);
+                hires_rollback_written(ctx, k_hd5060_sites, prev_5060, checked_5060,
+                                       (int32_t)i, written);
+                return wrc;
+            }
+            if (changed) {
+                written++;
+            }
+        }
+        if (!d_new.is_hd5060 && (ctx->hd60_rate != 0u || ctx->hd60_100m)) {
+            __atomic_store_n(&ctx->hd60_rate, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&ctx->hd60_100m, false, __ATOMIC_RELEASE);
         }
     }
 
@@ -1061,8 +1238,15 @@ zvp_movie_spec_t zvp_hires_required_movie_spec(uint8_t hires_mode, uint8_t og_mo
     if (og_mode == 5u /* ZVP_OPENGATE_MODE_BINNING_30P */) {
         return ZVP_MOVIE_SPEC_HD_30P;
     }
+    if (og_mode == 6u /* ZVP_OPENGATE_MODE_OG32_50P */ ||
+        og_mode == 7u /* ZVP_OPENGATE_MODE_OG32_60P */) {
+        return ZVP_MOVIE_SPEC_HD_5060P;
+    }
 
     zvp_hires_mode_t hm = (zvp_hires_mode_t)hires_mode;
+    if (zvp_hires_is_hd5060_mode(hm)) {
+        return ZVP_MOVIE_SPEC_HD_5060P;
+    }
     if (zvp_hires_is_49k_mode(hm)) {
         return ZVP_MOVIE_SPEC_4K_30P;
     }
