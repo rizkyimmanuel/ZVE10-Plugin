@@ -1619,8 +1619,8 @@ static bool mod_rec_lock_tick(zvp_runtime_t *rt, uint64_t now_ms,
     if (zvp_runtime_is_power_quiescing()) {
         return false;
     }
-    /* 唤醒静默窗口 + 额外 settle 内暂缓 rec_lock 轮询，避免敲打尚未就绪的 viewUnified2 WB 读取 (#152/#180) */
-    if (rt->wake_quiet_until_ms != 0u && now_ms < rt->wake_quiet_until_ms + ZVP_WAKE_EXTRA_SETTLE_MS) {
+    /* 唤醒静默窗口 + 3000ms settle 内暂缓 rec_lock 轮询，避免深休眠唤醒 ObjCamera 尚未就绪时误报 REC_START */
+    if (rt->wake_quiet_until_ms != 0u && now_ms < rt->wake_quiet_until_ms + 3000u) {
         return false;
     }
     bool overlay_dirty = false;
@@ -1646,7 +1646,7 @@ static bool mod_rec_lock_tick(zvp_runtime_t *rt, uint64_t now_ms,
 
 static bool mod_rec_lock_needs_fast_tick(const zvp_runtime_t *rt, uint64_t now_ms)
 {
-    if (rt->wake_quiet_until_ms != 0u && now_ms < rt->wake_quiet_until_ms + ZVP_WAKE_EXTRA_SETTLE_MS) {
+    if (rt->wake_quiet_until_ms != 0u && now_ms < rt->wake_quiet_until_ms + 3000u) {
         return false;
     }
     uint32_t cur_seq = __atomic_load_n(&rt->input.awb_lock_toggle_seq, __ATOMIC_ACQUIRE);
@@ -2231,8 +2231,8 @@ static bool mod_mode_preset_tick(zvp_runtime_t *rt, uint64_t now_ms,
     if (!rt || !rt->plugin_active || !rt->boot_evaluated || zvp_runtime_is_power_quiescing()) {
         return false;
     }
-    /* Extra 1500ms grace after wake quiet window so mode_preset never contends with wake restore. */
-    if (rt->wake_quiet_until_ms != 0u && now_ms < (rt->wake_quiet_until_ms + 1500u)) {
+    /* Extra 3000ms grace after wake quiet window so mode_preset never contends with deep-sleep wake restore. */
+    if (rt->wake_quiet_until_ms != 0u && now_ms < (rt->wake_quiet_until_ms + 3000u)) {
         return false;
     }
     bool mp_changed = zvp_mode_preset_tick(&rt->mode_preset, now_ms);

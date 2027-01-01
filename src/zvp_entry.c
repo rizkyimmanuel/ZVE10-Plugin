@@ -2637,7 +2637,8 @@ static void process_sound_resume_if_needed(uint64_t now)
     }
 #endif
 
-    if (g_rt.last_resume_check_ms == 0u || (now - g_rt.last_resume_check_ms) >= 500u) {
+    if (g_rt.last_resume_check_ms == 0u || now < g_rt.last_resume_check_ms ||
+        (now - g_rt.last_resume_check_ms) >= 100u) {
         uint64_t gap = (g_rt.last_resume_check_ms > 0u && now > g_rt.last_resume_check_ms)
                            ? (now - g_rt.last_resume_check_ms) : 0u;
         g_rt.last_resume_check_ms = now;

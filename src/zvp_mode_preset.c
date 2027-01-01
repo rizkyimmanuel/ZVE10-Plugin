@@ -203,6 +203,15 @@ bool zvp_mode_exp_validate(const zvp_mode_exp_cfg_t *cfg, size_t read_len)
     return cfg->crc32 == expect;
 }
 
+static bool exp_cam_is_ready(const zvp_exp_telemetry_t *exp)
+{
+    if (!exp) return false;
+    if (exp->exp_mode <= 0) return false;
+    if (exp->ap_mask == 0u && exp->ss_mask == 0u && exp->iso_mask == 0u) return false;
+    if (exp->iso_49_ok && exp->iso_49 == 255) return false;
+    return true;
+}
+
 static bool exp_ap_is_valid(const zvp_exp_telemetry_t *exp)
 {
     if (!exp) return false;
@@ -474,6 +483,8 @@ void zvp_mode_preset_on_resume(zvp_mode_preset_ctx_t *ctx)
     ctx->last_poll_ms = 0u;
     ctx->last_movie_poll_ms = 0u;
     ctx->last_exp_poll_ms = 0u;
+    ctx->exp_logged = false;
+    memset(&ctx->exp_last, 0, sizeof(ctx->exp_last));
     ctx->pill_dirty = true;
 }
 
@@ -758,6 +769,34 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
     bool movie_mode = false, recording = false, menu_open = false, playback = false;
     bool flags_ok = (ctx->ops.read_shoot_flags != NULL) &&
                     ctx->ops.read_shoot_flags(&movie_mode, &recording, &menu_open, &playback);
+
+    /* Probe ObjCamera readiness once when due, on potential mode change, or before apply_pp.
+     * During sleep teardown or deep-sleep STR wake, ObjCamera reports exp_mode=0 / empty masks /
+     * iso_49=255 and movie_mode transiently reads 0: NEVER fire apply_pp or corrupt mode state
+     * while ObjCamera is asleep or half-awake (prevents System Error on wake). */
+    bool can_touch_pp = flags_ok && !recording && !menu_open && !playback;
+    zvp_mode_preset_cam_t cur_cand = movie_mode ? ZVP_MODE_PRESET_CAM_MOVIE
+                                                : ZVP_MODE_PRESET_CAM_STILL;
+    bool mode_would_change = flags_ok && (cur_cand != ctx->observed_mode);
+    bool pp_try_due = ctx->pp_switch_pending && can_touch_pp && ctx->cfg.auto_pp_enabled &&
+                      now_ms >= ctx->pp_next_try_ms;
+    bool exp_poll_due = (ctx->exp_phase != ZVP_EXP_IDLE) ||
+                        mode_would_change || pp_try_due ||
+                        (ctx->last_exp_poll_ms == 0u ||
+                         now_ms < ctx->last_exp_poll_ms ||
+                         (now_ms - ctx->last_exp_poll_ms) >= ZVP_EXP_PROBE_POLL_MS);
+    zvp_exp_telemetry_t exp_cur;
+    memset(&exp_cur, 0, sizeof(exp_cur));
+    bool exp_read_ok = false;
+    bool cam_ready = true;
+    if (can_touch_pp && exp_poll_due && ctx->ops.read_exp) {
+        ctx->last_exp_poll_ms = now_ms;
+        exp_read_ok = ctx->ops.read_exp(&exp_cur);
+        cam_ready = exp_read_ok && exp_cam_is_ready(&exp_cur);
+    } else if (ctx->ops.read_exp && ctx->exp_logged) {
+        cam_ready = exp_cam_is_ready(&ctx->exp_last);
+    }
+
     if (flags_ok) {
         if (ctx->is_recording != recording ||
             ctx->in_camera_menu != menu_open ||
@@ -768,9 +807,8 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
         ctx->in_camera_menu = menu_open;
         ctx->in_playback = playback;
 
-        zvp_mode_preset_cam_t cur = movie_mode ? ZVP_MODE_PRESET_CAM_MOVIE
-                                                : ZVP_MODE_PRESET_CAM_STILL;
-        if (cur != ctx->observed_mode) {
+        zvp_mode_preset_cam_t cur = cur_cand;
+        if (cur != ctx->observed_mode && (!can_touch_pp || cam_ready)) {
             zvp_mode_preset_cam_t prev = ctx->observed_mode;
             ctx->observed_mode = cur;
             ctx->mode_change_ms = now_ms;
@@ -827,7 +865,6 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
         }
     }
 
-    bool can_touch_pp = flags_ok && !ctx->is_recording && !ctx->in_camera_menu && !ctx->in_playback;
     if (!can_touch_pp && ctx->exp_phase != ZVP_EXP_IDLE) {
         exp_cancel(ctx);
     }
@@ -899,15 +936,9 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
     }
 
     /* Read-only exposure + Lens ID probe & guarded Auto Exp restore state machine. */
-    bool exp_poll_due = (ctx->exp_phase != ZVP_EXP_IDLE) ||
-                        (ctx->last_exp_poll_ms == 0u ||
-                         now_ms < ctx->last_exp_poll_ms ||
-                         (now_ms - ctx->last_exp_poll_ms) >= ZVP_EXP_PROBE_POLL_MS);
-    if (can_touch_pp && exp_poll_due && ctx->ops.read_exp) {
-        ctx->last_exp_poll_ms = now_ms;
-        zvp_exp_telemetry_t exp;
-        memset(&exp, 0, sizeof(exp));
-        if (ctx->ops.read_exp(&exp)) {
+    if (exp_read_ok) {
+        zvp_exp_telemetry_t exp = exp_cur;
+        {
             bool core_valid = exp_core_is_valid(&exp);
             if (!ctx->exp_logged || memcmp(&ctx->exp_last, &exp, sizeof(exp)) != 0) {
                 ctx->exp_last = exp;
@@ -970,8 +1001,8 @@ bool zvp_mode_preset_tick(zvp_mode_preset_ctx_t *ctx, uint64_t now_ms)
         changed = true;
     }
 
-    /* Execute debounced auto-PP switch in standby. */
-    if (ctx->pp_switch_pending && can_touch_pp && ctx->cfg.auto_pp_enabled &&
+    /* Execute debounced auto-PP switch in standby (only when ObjCamera is awake & ready). */
+    if (ctx->pp_switch_pending && can_touch_pp && cam_ready && ctx->cfg.auto_pp_enabled &&
         now_ms >= ctx->pp_next_try_ms) {
         if (!ctx->ops.apply_pp || !ctx->ops.read_pp) {
             ctx->pp_switch_pending = false;

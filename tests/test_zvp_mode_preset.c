@@ -177,6 +177,11 @@ static void reset_mock(bool is_ntsc)
     memset(&g_cam, 0, sizeof(g_cam));
     g_cam.is_ntsc = is_ntsc;
     g_cam.pp_apply_ok = true;
+    /* Default awake ObjCamera telemetry so standard tests run normally. */
+    g_cam.exp_info.exp_mode = 4;
+    g_cam.exp_info.ap_mask = 0x1fu;
+    g_cam.exp_info.ss_mask = 0x3fu;
+    g_cam.exp_info.iso_mask = 0x3fu;
 }
 
 static zvp_mode_preset_ops_t make_ops(void)
@@ -673,6 +678,54 @@ static void test_auto_exp_manual_lens_and_rapid_switch_guard(void)
     assert(g_cam.iso_apply_calls > 0);  /* ISO still applied */
 }
 
+static void test_sleep_wake_unready_objcamera_blocks_pp_apply(void)
+{
+    reset_mock(true);
+    zvp_mode_preset_ctx_t ctx;
+    zvp_mode_preset_ops_t ops = make_ops();
+    zvp_mode_preset_init(&ctx, &ops);
+
+    /* Settled in Movie mode with PP7 */
+    g_cam.movie_mode = true;
+    g_cam.pp = 7;
+    uint64_t t = 100u;
+    zvp_mode_preset_tick(&ctx, t);
+    t += 500u; zvp_mode_preset_tick(&ctx, t);
+    assert(ctx.stable_mode == ZVP_MODE_PRESET_CAM_MOVIE);
+    assert(g_cam.pp_apply_calls == 0);
+
+    /* Simulate sleep teardown / half-awake ObjCamera: mv=0, em=0, masks=0 */
+    g_cam.movie_mode = false;
+    g_cam.exp_info.exp_mode = 0;
+    g_cam.exp_info.ap_mask = 0u;
+    g_cam.exp_info.ss_mask = 0u;
+    g_cam.exp_info.iso_mask = 0u;
+    for (int i = 0; i < 6; ++i) {
+        t += 400u;
+        zvp_mode_preset_tick(&ctx, t);
+    }
+    assert(g_cam.pp_apply_calls == 0);
+    assert(ctx.observed_mode == ZVP_MODE_PRESET_CAM_MOVIE);
+    assert(!ctx.pp_switch_pending);
+
+    /* Simulate mid-wake sentinel: em=0, iso_49=255 */
+    g_cam.exp_info.ap_mask = 0x1fu;
+    g_cam.exp_info.ss_mask = 0x3fu;
+    g_cam.exp_info.iso_mask = 0x3fu;
+    g_cam.exp_info.iso_49_ok = 1u;
+    g_cam.exp_info.iso_49 = 255;
+    t += 400u; zvp_mode_preset_tick(&ctx, t);
+    assert(g_cam.pp_apply_calls == 0);
+
+    /* Once ObjCamera finishes waking up (em=4, iso_49=0), real mode switch works normally */
+    g_cam.exp_info.exp_mode = 4;
+    g_cam.exp_info.iso_49 = 0;
+    t += 400u; zvp_mode_preset_tick(&ctx, t);
+    t += 400u; zvp_mode_preset_tick(&ctx, t);
+    assert(g_cam.pp_apply_calls == 1);
+    assert(g_cam.pp == 0);
+}
+
 int main(void)
 {
     test_cfg_crc_roundtrip();
@@ -687,6 +740,7 @@ int main(void)
     test_auto_exp_still_movie_separate_with_pp_wait();
     test_auto_exp_stall_abort_and_safety_cancel();
     test_auto_exp_manual_lens_and_rapid_switch_guard();
+    test_sleep_wake_unready_objcamera_blocks_pp_apply();
     printf("test_zvp_mode_preset: ALL PASSED\n");
     return 0;
 }
